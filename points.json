@@ -1,0 +1,83 @@
+[
+  {
+    "id": "machu-picchu",
+    "name": "Machu Picchu",
+    "lat": -13.1631,
+    "lng": -72.545,
+    "category": "History",
+    "description": "15th-century Inca citadel set high on a ridge in the Peruvian Andes.",
+    "link": "https://en.wikipedia.org/wiki/Machu_Picchu"
+  },
+  {
+    "id": "giza-pyramids",
+    "name": "Pyramids of Giza",
+    "lat": 29.9792,
+    "lng": 31.1342,
+    "category": "History",
+    "description": "The last surviving wonder of the ancient world, on the edge of Cairo.",
+    "link": "https://en.wikipedia.org/wiki/Giza_pyramid_complex"
+  },
+  {
+    "id": "angkor-wat",
+    "name": "Angkor Wat",
+    "lat": 13.4125,
+    "lng": 103.867,
+    "category": "History",
+    "description": "Vast 12th-century temple complex in northern Cambodia.",
+    "link": "https://en.wikipedia.org/wiki/Angkor_Wat"
+  },
+  {
+    "id": "grand-canyon",
+    "name": "Grand Canyon",
+    "lat": 36.1069,
+    "lng": -112.1129,
+    "category": "Nature",
+    "description": "A mile-deep canyon carved by the Colorado River in Arizona.",
+    "link": "https://en.wikipedia.org/wiki/Grand_Canyon"
+  },
+  {
+    "id": "iguazu-falls",
+    "name": "Iguazú Falls",
+    "lat": -25.6953,
+    "lng": -54.4367,
+    "category": "Nature",
+    "description": "Hundreds of waterfalls on the border of Argentina and Brazil.",
+    "link": "https://en.wikipedia.org/wiki/Iguazu_Falls"
+  },
+  {
+    "id": "milford-sound",
+    "name": "Milford Sound",
+    "lat": -44.6414,
+    "lng": 167.8974,
+    "category": "Nature",
+    "description": "A fiord of sheer cliffs and waterfalls in New Zealand's Fiordland.",
+    "link": "https://en.wikipedia.org/wiki/Milford_Sound"
+  },
+  {
+    "id": "kyoto",
+    "name": "Kyoto",
+    "lat": 35.0116,
+    "lng": 135.7681,
+    "category": "City",
+    "description": "Japan's former imperial capital, home to thousands of temples and shrines.",
+    "link": "https://en.wikipedia.org/wiki/Kyoto"
+  },
+  {
+    "id": "lisbon",
+    "name": "Lisbon",
+    "lat": 38.7223,
+    "lng": -9.1393,
+    "category": "City",
+    "description": "Hilly, sunlit Portuguese capital known for trams and tiled facades.",
+    "link": "https://en.wikipedia.org/wiki/Lisbon"
+  },
+  {
+    "id": "reykjavik",
+    "name": "Reykjavík",
+    "lat": 64.1466,
+    "lng": -21.9426,
+    "category": "City",
+    "description": "The world's northernmost capital and a gateway to Iceland's landscapes.",
+    "link": "https://en.wikipedia.org/wiki/Reykjav%C3%ADk"
+  }
+]
