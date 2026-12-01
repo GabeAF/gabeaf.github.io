@@ -22,12 +22,17 @@ export function loadScript(src, attrs = {}) {
   return p;
 }
 
+/** Load a stylesheet once; resolves when applied (or after 5 s, so a slow CDN can't block the map). */
 export function loadCss(href) {
-  if (document.querySelector(`link[href="${href}"]`)) return;
-  const l = document.createElement('link');
-  l.rel = 'stylesheet';
-  l.href = href;
-  document.head.appendChild(l);
+  if (document.querySelector(`link[href="${href}"]`)) return Promise.resolve();
+  return new Promise(resolve => {
+    const l = document.createElement('link');
+    l.rel = 'stylesheet';
+    l.href = href;
+    l.onload = l.onerror = () => resolve();
+    setTimeout(resolve, 5000);
+    document.head.appendChild(l);
+  });
 }
 
 /** Geographic midpoint of a set of {lat,lng} (handles the antimeridian). */

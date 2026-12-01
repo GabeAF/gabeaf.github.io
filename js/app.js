@@ -1,17 +1,47 @@
 import { PROVIDERS, FALLBACK_ORDER } from './providers/index.js';
-import { escapeHtml, safeUrl, slugify, wrapLng, prefersDark } from './util.js';
+import { escapeHtml, safeUrl, slugify, wrapLng, prefersDark, loadScript } from './util.js';
 
 // Colors assigned to categories in alphabetical order.
 const PALETTE = ['#e6194b', '#3cb44b', '#4363d8', '#f58231', '#911eb4',
                  '#0fa3b1', '#f032e6', '#9a6324', '#808000', '#000075'];
 
+/* ---------- Settings (config.js) ---------- */
+// Loaded here with a cache-busting query so edits show up immediately,
+// and so a typo in config.js can be reported instead of silently ignored.
+const configProblem = await loadConfig();
+const userCfg = window.ATLAS_CONFIG || {};
 const cfg = {
   title: 'World Atlas',
   defaultProvider: 'google',
   defaultView: 'globe',
-  google: {},
-  ...(window.ATLAS_CONFIG || {})
+  ...userCfg,
+  google: { ...(userCfg.google || {}) }
 };
+cfg.google.apiKey = String(cfg.google.apiKey || '').trim();
+
+async function loadConfig() {
+  let syntaxError = null;
+  const onError = e => {
+    if (e.filename && e.filename.includes('config.js')) {
+      syntaxError = `${e.message} (line ${e.lineno})`;
+      e.preventDefault();
+    }
+  };
+  window.addEventListener('error', onError);
+  try {
+    await loadScript('config.js?v=' + Date.now());
+  } catch {
+    return 'config.js could not be found next to index.html, so default settings are in use.';
+  } finally {
+    window.removeEventListener('error', onError);
+  }
+  if (syntaxError) {
+    return `config.js has a typo, so its settings were ignored: ${syntaxError}. ` +
+      'Check for a missing quote or comma, or curly “smart” quotes around your key.';
+  }
+  if (!window.ATLAS_CONFIG) return 'config.js loaded but did not set window.ATLAS_CONFIG, so default settings are in use.';
+  return null;
+}
 
 const $ = id => document.getElementById(id);
 const mapEl = $('map'), listEl = $('poi-list'), searchEl = $('search'),
@@ -218,10 +248,12 @@ function resolveProvider() {
   const want = state.provider;
   if (usable(want)) return { key: want };
   const p = PROVIDERS[want];
-  const reason = failed.has(want) ? `${p.label} couldn't load`
-    : p.missing(cfg) || `${p.label} doesn't offer this view`;
+  // A failed load already explains itself in the message passed to activate().
+  const reason = failed.has(want) ? null : (p.missing(cfg) || `${p.label} doesn't offer this view`);
   const key = FALLBACK_ORDER.find(k => k !== want && usable(k));
-  return { key, note: key ? `${reason}, so you're seeing ${PROVIDERS[key].label}.` : reason };
+  if (!key) return { key, note: reason || 'No other map source is available.' };
+  const label = PROVIDERS[key].label;
+  return { key, note: reason ? `${reason}, so you're seeing ${label}.` : `Showing ${label} instead.` };
 }
 
 function updateButtons() {
@@ -287,7 +319,8 @@ $('close-sidebar').addEventListener('click', () => sidebar.classList.remove('ope
 renderList();
 const fromHash = decodeURIComponent(location.hash.slice(1));
 if (byId.has(fromHash)) selectPlace(fromHash);
-activate();
+if (configProblem) console.error(configProblem);
+activate(configProblem);
 
 // Follow #place links clicked or typed while the page is already open.
 window.addEventListener('hashchange', () => {
