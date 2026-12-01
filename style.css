@@ -103,7 +103,11 @@ button { font: inherit; }
 
 /* ---------- Map stage ---------- */
 .stage { position: relative; flex: 1; height: 100%; min-width: 0; }
-.map, .map-canvas { position: absolute; inset: 0; }
+.map { position: absolute; inset: 0; }
+/* Map libraries set `position: relative` on their container (MapLibre via its
+   stylesheet, Google inline), which cancels `inset`. An explicit width and
+   height keep the container full-size either way. */
+.map-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .map-canvas.view-globe { background: var(--space); }
 .map-canvas gmp-map-3d { display: block; width: 100%; height: 100%; }
 .picking .map-canvas { cursor: crosshair; }

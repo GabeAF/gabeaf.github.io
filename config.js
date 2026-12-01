@@ -17,7 +17,7 @@ window.ATLAS_CONFIG = {
 
   // Google Maps (Maps JavaScript API). Flat map and 3D globe.
   google: {
-    apiKey: 'AIzaSyCv6Q_IqkANMP76jkok0JhNqsoVrikz70A',          // API key, restricted to your domain
+    apiKey: '',          // API key, restricted to your domain
     mapId: '',           // optional Map ID for cloud styling; blank uses Google's demo ID
     globeMode: 'ROADMAP' // globe look: 'ROADMAP' | 'HYBRID' | 'SATELLITE'
   }
