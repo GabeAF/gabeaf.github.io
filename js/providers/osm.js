@@ -4,8 +4,7 @@ import { loadScript, loadCss, centerOf, boundsOf } from '../util.js';
 const MAPLIBRE = 'https://unpkg.com/maplibre-gl@5.23.0/dist/maplibre-gl';
 
 export async function create(container, { view, points, onSelect, onMapClick }) {
-  loadCss(MAPLIBRE + '.css');
-  await loadScript(MAPLIBRE + '.js');
+  await Promise.all([loadCss(MAPLIBRE + '.css'), loadScript(MAPLIBRE + '.js')]);
   const ml = window.maplibregl;
   const globe = view === 'globe';
   const start = centerOf(points);
