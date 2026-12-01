@@ -4,22 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>World Atlas</title>
-  <meta name="description" content="An interactive map of points of interest around the world.">
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <meta name="description" content="An interactive map and globe of points of interest around the world.">
   <link rel="stylesheet" href="style.css">
+  <script src="config.js"></script>
 </head>
 <body>
   <aside id="sidebar" class="sidebar">
     <header class="sidebar-header">
-      <h1>World Atlas</h1>
+      <h1 id="site-title">World Atlas</h1>
       <button id="close-sidebar" class="icon-btn mobile-only" aria-label="Close list">✕</button>
     </header>
 
     <input id="search" type="search" placeholder="Search places…" aria-label="Search places">
-
     <div id="filters" class="filters" aria-label="Filter by category"></div>
-
     <p id="count" class="count"></p>
     <ul id="poi-list" class="poi-list"></ul>
 
@@ -28,11 +25,29 @@
     </footer>
   </aside>
 
-  <main id="map" aria-label="World map"></main>
-  <button id="open-sidebar" class="open-sidebar mobile-only" aria-label="Show list">☰ Places</button>
+  <main class="stage">
+    <div id="map" class="map" aria-label="Map"></div>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
-          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="app.js"></script>
+    <div class="map-controls">
+      <button id="open-sidebar" class="ctl-btn mobile-only" aria-label="Show list">☰</button>
+      <div class="seg" role="group" aria-label="View">
+        <button type="button" data-view="globe">Globe</button>
+        <button type="button" data-view="map">Map</button>
+      </div>
+      <div class="seg" role="group" aria-label="Map data">
+        <button type="button" data-provider="google">Google</button>
+        <button type="button" data-provider="osm">OSM</button>
+      </div>
+    </div>
+
+    <div id="notice" class="notice" role="status" hidden></div>
+
+    <article id="card" class="card" hidden>
+      <button id="card-close" class="icon-btn card-close" aria-label="Close">✕</button>
+      <div id="card-body"></div>
+    </article>
+  </main>
+
+  <script type="module" src="js/app.js"></script>
 </body>
 </html>
