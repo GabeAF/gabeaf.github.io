@@ -7,9 +7,9 @@ let reportError = () => {};
 
 // Local GeoJSON files hosted in your repository
 const DEFAULT_COASTLINE_URLS = {
-  low: './data/coastlines-110m.geojson',
-  mid: './data/coastlines-50m.geojson',
-  high: './data/coastlines-10m.geojson'
+  low: './data/ne_110m_coastline.geojson',
+  mid: './data/ne_50m_coastline.geojson',
+  high: './data/ne_10m_coastline.geojson'
 };
 
 function loadGoogle(key) {
