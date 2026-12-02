@@ -5,6 +5,10 @@ import { centerOf } from '../util.js';
 let googlePromise = null;
 let reportError = () => {};
 
+// Replace with a local path in your repo (e.g. './coastlines.geojson') if desired
+const DEFAULT_COASTLINE_GEOJSON_URL =
+  'https://d2ad6b4ur7yvpq.cloudfront.net/naturalearth-3.3.0/ne_110m_coastline.geojson';
+
 function loadGoogle(key) {
   if (window.google?.maps?.importLibrary) return Promise.resolve(window.google.maps);
   if (googlePromise) return googlePromise;
@@ -32,6 +36,64 @@ function loadGoogle(key) {
   return googlePromise;
 }
 
+function addCoastlineLayer(map, maps, config, dark) {
+  const coastlineCfg = config.google?.coastlines || {};
+  if (coastlineCfg.enabled === false) return () => {};
+
+  const url = coastlineCfg.url || DEFAULT_COASTLINE_GEOJSON_URL;
+  const strokeColor = coastlineCfg.strokeColor || (dark ? '#00ffcc' : '#0088cc');
+  const strokeWeight = coastlineCfg.strokeWeight ?? 1.5;
+  const strokeOpacity = coastlineCfg.strokeOpacity ?? 0.95;
+
+  const glowColor = coastlineCfg.glowColor || strokeColor;
+  const glowWeight = coastlineCfg.glowWeight ?? strokeWeight * 3.6;
+  const glowOpacity = coastlineCfg.glowOpacity ?? (dark ? 0.22 : 0.14);
+
+  // Under-layer for a subtle phosphor/vector glow
+  const glowLayer = new maps.Data({ map });
+  glowLayer.setStyle({
+    strokeColor: glowColor,
+    strokeWeight: glowWeight,
+    strokeOpacity: glowOpacity,
+    fillOpacity: 0,
+    clickable: false,
+    zIndex: 1
+  });
+
+  // Crisp primary coastline outline on top
+  map.data.setStyle({
+    strokeColor,
+    strokeWeight,
+    strokeOpacity,
+    fillOpacity: 0,
+    clickable: false,
+    zIndex: 2
+  });
+
+  let cancelled = false;
+  map.data.loadGeoJson(url, null, features => {
+    if (cancelled || !features) return;
+    glowLayer.addGeoJson({
+      type: 'FeatureCollection',
+      features: features.map(f => {
+        let geometry = null;
+        f.toGeoJson(g => { geometry = g; });
+        return {
+          type: 'Feature',
+          properties: {},
+          geometry
+        };
+      }).filter(item => item.geometry)
+    });
+  });
+
+  return () => {
+    cancelled = true;
+    glowLayer.setMap(null);
+    map.data.forEach(feature => map.data.remove(feature));
+  };
+}
+
 export async function create(container, opts) {
   reportError = opts.onError;
   const maps = await loadGoogle(opts.config.google.apiKey);
@@ -53,6 +115,8 @@ async function createFlat(container, maps, { points, config, dark, onSelect, onM
     fullscreenControl: false,
     mapTypeControlOptions: { position: maps.ControlPosition.TOP_RIGHT }
   });
+
+  const cleanupCoastlines = addCoastlineLayer(map, maps, config, dark);
 
   const byId = new globalThis.Map();
   for (const p of points) {
@@ -91,6 +155,7 @@ async function createFlat(container, maps, { points, config, dark, onSelect, onM
       }
     },
     destroy() {
+      cleanupCoastlines();
       for (const m of byId.values()) m.map = null;
       maps.event.clearInstanceListeners(map);
     }
