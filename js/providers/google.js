@@ -5,9 +5,12 @@ import { centerOf } from '../util.js';
 let googlePromise = null;
 let reportError = () => {};
 
-// Replace with a local path in your repo (e.g. './coastlines.geojson') if desired
-const DEFAULT_COASTLINE_GEOJSON_URL =
-  'https://d2ad6b4ur7yvpq.cloudfront.net/naturalearth-3.3.0/ne_110m_coastline.geojson';
+// Local GeoJSON files hosted in your repository
+const DEFAULT_COASTLINE_URLS = {
+  low: './data/coastlines-110m.geojson',
+  mid: './data/coastlines-50m.geojson',
+  high: './data/coastlines-10m.geojson'
+};
 
 function loadGoogle(key) {
   if (window.google?.maps?.importLibrary) return Promise.resolve(window.google.maps);
@@ -36,61 +39,139 @@ function loadGoogle(key) {
   return googlePromise;
 }
 
+function clearDataLayer(dataLayer) {
+  const toRemove = [];
+  dataLayer.forEach(feature => toRemove.push(feature));
+  for (const feature of toRemove) dataLayer.remove(feature);
+}
+
+function getTierForZoom(zoom, midThreshold, highThreshold) {
+  if (zoom >= highThreshold) return 'high';
+  if (zoom >= midThreshold) return 'mid';
+  return 'low';
+}
+
 function addCoastlineLayer(map, maps, config, dark) {
   const coastlineCfg = config.google?.coastlines || {};
   if (coastlineCfg.enabled === false) return () => {};
 
-  const url = coastlineCfg.url || DEFAULT_COASTLINE_GEOJSON_URL;
+  const urls = {
+    low: coastlineCfg.lowZoomUrl || coastlineCfg.urls?.low || DEFAULT_COASTLINE_URLS.low,
+    mid: coastlineCfg.midZoomUrl || coastlineCfg.urls?.mid || DEFAULT_COASTLINE_URLS.mid,
+    high: coastlineCfg.highZoomUrl || coastlineCfg.urls?.high || DEFAULT_COASTLINE_URLS.high
+  };
+
+  const midZoomThreshold = coastlineCfg.midZoomThreshold ?? 4;
+  const highZoomThreshold = coastlineCfg.highZoomThreshold ?? 7;
+  const glowMaxZoom = coastlineCfg.glowMaxZoom ?? (midZoomThreshold - 1);
+
   const strokeColor = coastlineCfg.strokeColor || (dark ? '#00ffcc' : '#0088cc');
-  const strokeWeight = coastlineCfg.strokeWeight ?? 1.5;
+  const baseStrokeWeight = coastlineCfg.strokeWeight ?? 1.5;
   const strokeOpacity = coastlineCfg.strokeOpacity ?? 0.95;
 
   const glowColor = coastlineCfg.glowColor || strokeColor;
-  const glowWeight = coastlineCfg.glowWeight ?? strokeWeight * 3.6;
+  const glowWeight = coastlineCfg.glowWeight ?? baseStrokeWeight * 3.6;
   const glowOpacity = coastlineCfg.glowOpacity ?? (dark ? 0.22 : 0.14);
 
-  // Under-layer for a subtle phosphor/vector glow
   const glowLayer = new maps.Data({ map });
-  glowLayer.setStyle({
-    strokeColor: glowColor,
-    strokeWeight: glowWeight,
-    strokeOpacity: glowOpacity,
-    fillOpacity: 0,
-    clickable: false,
-    zIndex: 1
-  });
 
-  // Crisp primary coastline outline on top
-  map.data.setStyle({
-    strokeColor,
-    strokeWeight,
-    strokeOpacity,
-    fillOpacity: 0,
-    clickable: false,
-    zIndex: 2
-  });
+  let activeTier = null; // 'low' | 'mid' | 'high'
+  let loadToken = 0;
+  let disposed = false;
 
-  let cancelled = false;
-  map.data.loadGeoJson(url, null, features => {
-    if (cancelled || !features) return;
-    glowLayer.addGeoJson({
-      type: 'FeatureCollection',
-      features: features.map(f => {
-        let geometry = null;
-        f.toGeoJson(g => { geometry = g; });
-        return {
+  function applyStylesForZoom(zoom) {
+    const weightByTier = {
+      low: baseStrokeWeight,
+      mid: Math.max(1, baseStrokeWeight * 0.85),
+      high: Math.max(0.8, baseStrokeWeight * 0.7)
+    };
+    const effectiveWeight = weightByTier[activeTier] ?? baseStrokeWeight;
+
+    map.data.setStyle({
+      strokeColor,
+      strokeWeight: effectiveWeight,
+      strokeOpacity,
+      fillOpacity: 0,
+      clickable: false,
+      zIndex: 2
+    });
+
+    const showGlow = glowOpacity > 0 && zoom <= glowMaxZoom;
+    glowLayer.setStyle({
+      strokeColor: glowColor,
+      strokeWeight: glowWeight,
+      strokeOpacity: showGlow ? glowOpacity : 0,
+      fillOpacity: 0,
+      clickable: false,
+      zIndex: 1
+    });
+  }
+
+  function syncGlowFeaturesFromMain(token) {
+    if (disposed || token !== loadToken) return;
+    clearDataLayer(glowLayer);
+
+    const features = [];
+    map.data.forEach(f => {
+      let geometry = null;
+      f.toGeoJson(g => { geometry = g; });
+      if (geometry) {
+        features.push({
           type: 'Feature',
           properties: {},
           geometry
-        };
-      }).filter(item => item.geometry)
+        });
+      }
     });
-  });
+
+    if (features.length) {
+      glowLayer.addGeoJson({
+        type: 'FeatureCollection',
+        features
+      });
+    }
+  }
+
+  function syncForCurrentView() {
+    if (disposed) return;
+    const zoom = map.getZoom() ?? 2;
+    const desiredTier = getTierForZoom(zoom, midZoomThreshold, highZoomThreshold);
+    const targetUrl = urls[desiredTier];
+
+    if (desiredTier !== activeTier) {
+      activeTier = desiredTier;
+      const token = ++loadToken;
+      clearDataLayer(map.data);
+      clearDataLayer(glowLayer);
+      applyStylesForZoom(zoom);
+
+      map.data.loadGeoJson(targetUrl, null, () => {
+        if (disposed || token !== loadToken) return;
+        const currentZoom = map.getZoom() ?? zoom;
+        applyStylesForZoom(currentZoom);
+        if (currentZoom <= glowMaxZoom && glowOpacity > 0) {
+          syncGlowFeaturesFromMain(token);
+        }
+      });
+    } else {
+      applyStylesForZoom(zoom);
+      if (zoom <= glowMaxZoom && glowOpacity > 0 && glowLayer.getMap()) {
+        let hasGlow = false;
+        glowLayer.forEach(() => { hasGlow = true; });
+        if (!hasGlow) syncGlowFeaturesFromMain(loadToken);
+      }
+    }
+  }
+
+  syncForCurrentView();
+  const zoomListener = map.addListener('zoom_changed', syncForCurrentView);
 
   return () => {
-    cancelled = true;
+    disposed = true;
+    loadToken++;
+    maps.event.removeListener(zoomListener);
     glowLayer.setMap(null);
-    map.data.forEach(feature => map.data.remove(feature));
+    clearDataLayer(map.data);
   };
 }
 
