@@ -39,6 +39,13 @@ function loadGoogle(key) {
   return googlePromise;
 }
 
+function toHexColor(color, fallback = '#00ffcc') {
+  if (typeof color === 'string' && /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(color.trim())) {
+    return color.trim();
+  }
+  return fallback;
+}
+
 function getCoastlineConfig(config, dark) {
   const coastlineCfg = config.google?.coastlines || {};
   const strokeColor = coastlineCfg.strokeColor || (dark ? '#00ffcc' : '#0088cc');
@@ -246,6 +253,9 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
   const cfg = getCoastlineConfig(config, dark);
   if (!cfg.enabled || !Polyline3DElement) return () => {};
 
+  const hexStroke = toHexColor(cfg.strokeColor, dark ? '#00ffcc' : '#0088cc');
+  const hexOuter = toHexColor(cfg.glowColor, hexStroke);
+
   let activeTier = null; // 'low' | 'mid' | 'high'
   let polylines = [];
   let loadToken = 0;
@@ -258,17 +268,17 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
 
   function styleForRange(range) {
     const widthByTier = {
-      low: Math.max(1.5, cfg.baseStrokeWeight * 1.4),
-      mid: Math.max(1.2, cfg.baseStrokeWeight * 1.15),
-      high: Math.max(1, cfg.baseStrokeWeight * 0.95)
+      low: Math.max(2, cfg.baseStrokeWeight * 1.5),
+      mid: Math.max(1.5, cfg.baseStrokeWeight * 1.2),
+      high: Math.max(1.2, cfg.baseStrokeWeight)
     };
     const strokeWidth = widthByTier[activeTier] ?? cfg.baseStrokeWeight;
     const showOuter = cfg.glowOpacity > 0 && range <= cfg.glowMaxRange;
 
     return {
-      strokeColor: cfg.strokeColor,
+      strokeColor: hexStroke,
       strokeWidth,
-      outerColor: showOuter ? cfg.glowColor : cfg.strokeColor,
+      outerColor: showOuter ? hexOuter : hexStroke,
       outerWidth: showOuter ? 0.35 : 0
     };
   }
@@ -302,6 +312,7 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
           strokeWidth: style.strokeWidth,
           outerColor: style.outerColor,
           outerWidth: style.outerWidth,
+          altitudeMode: 'CLAMP_TO_GROUND',
           drawsOccludedSegments: true
         });
         pl.path = path;
@@ -378,9 +389,9 @@ async function createFlat(container, maps, { points, config, dark, onSelect, onM
     const marker = new AdvancedMarkerElement({
       position: { lat: p.lat, lng: p.lng },
       title: p.name,
-      content: pin.element ?? pin
+      content: pin
     });
-    marker.addListener('click', () => onSelect(p.id));
+    marker.addEventListener('gmp-click', () => onSelect(p.id));
     byId.set(p.id, marker);
   }
 
