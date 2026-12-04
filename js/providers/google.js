@@ -26,7 +26,6 @@ function fetchGeoJsonCached(url) {
       return res.json();
     })
     .catch(err => {
-      // Allow retries if a transient network error occurred
       geojsonCache.delete(url);
       throw err;
     });
@@ -40,7 +39,6 @@ function preloadCoastlineTiers(urls, priorityTier) {
     (tier, idx, arr) => tier && urls[tier] && arr.indexOf(tier) === idx
   );
 
-  // Start priority tier immediately; stagger background tiers slightly so initial render stays smooth
   const [firstTier, ...restTiers] = order;
   if (firstTier) fetchGeoJsonCached(urls[firstTier]).catch(() => {});
 
@@ -60,7 +58,6 @@ function loadGoogle(key) {
   googlePromise = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('timed out loading Google Maps')), 20000);
 
-    // Google calls this global when the key is invalid or not allowed for this site.
     window.gm_authFailure = () => reportError(
       'Google rejected the API key. Check that the key allows this website and that the Maps JavaScript API is enabled.');
 
@@ -178,7 +175,7 @@ function addCoastlineLayer(map, maps, config, dark) {
 
   const glowLayer = new maps.Data({ map });
 
-  let activeTier = null; // 'low' | 'mid' | 'high'
+  let activeTier = null;
   let loadToken = 0;
   let disposed = false;
 
@@ -299,7 +296,7 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
   const hexStroke = toHexColor(cfg.strokeColor, dark ? '#00ffcc' : '#0088cc');
   const hexOuter = toHexColor(cfg.glowColor, hexStroke);
 
-  let activeTier = null; // 'low' | 'mid' | 'high'
+  let activeTier = null;
   let polylines = [];
   let loadToken = 0;
   let disposed = false;
@@ -418,7 +415,7 @@ async function createFlat(container, maps, { points, config, dark, onSelect, onM
   const map = new Map(container, {
     center: { lat: 20, lng: 0 },
     zoom: 2,
-    mapId: config.google.mapId || 'DEMO_MAP_ID',   // Advanced Markers require a Map ID
+    mapId: config.google.mapId || 'DEMO_MAP_ID',
     colorScheme: dark ? 'DARK' : 'LIGHT',
     gestureHandling: 'greedy',
     streetViewControl: false,
@@ -480,7 +477,7 @@ async function createGlobe(container, maps, { points, config, dark, onSelect, on
   const start = centerOf(points);
   const globe = new Map3DElement({
     center: { lat: start.lat, lng: start.lng, altitude: 0 },
-    range: 20000000,          // ~20,000 km away shows the whole planet
+    range: 20000000,
     tilt: 0,
     heading: 0,
     mode: config.google.globeMode || 'ROADMAP'
