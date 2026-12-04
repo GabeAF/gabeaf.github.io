@@ -16,7 +16,10 @@ function fetchGeoJsonCached(url) {
     return geojsonCache.get(url);
   }
 
-  const promise = fetch(url, { cache: 'no-cache' })
+  // Default HTTP caching: the coastline data never changes, so after the first
+  // visit the browser reuses its copy instead of re-checking with the server.
+  // (If you ever replace the file, rename it or add ?v=2 to its URL.)
+  const promise = fetch(url)
     .then(res => {
       if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
       return res.json();
@@ -166,6 +169,9 @@ function mergeConnectedPaths(rawPaths) {
     if (!cur.active) continue;
     cur.active = false;
 
+    // Points are appended with plain loops, never `push(...bigArray)`: spreading
+    // a very long array into arguments throws RangeError (limit ~100k points),
+    // which long coastlines such as Eurasia can exceed at 10m detail.
     const chain = cur.pts.slice();
 
     let extended = true;
@@ -178,31 +184,45 @@ function mergeConnectedPaths(rawPaths) {
         if (!cand || !cand.active) continue;
         if (pointsMatch(tail, cand.pts[0])) {
           cand.active = false;
-          chain.push(...cand.pts.slice(1));
+          for (let k = 1; k < cand.pts.length; k++) chain.push(cand.pts[k]);
           extended = true;
           break;
         }
       }
     }
 
+    // Segments that come before the chain are collected and joined once at the
+    // end; `unshift` would re-copy the whole chain every time (quadratic).
+    const before = [];
+    let head = chain[0];
     extended = true;
     while (extended) {
       extended = false;
-      const head = chain[0];
       const candidates = endIndex.get(keyOf(head)) || [];
       for (const idx of candidates) {
         const cand = segments[idx];
         if (!cand || !cand.active) continue;
         if (pointsMatch(cand.pts[cand.pts.length - 1], head)) {
           cand.active = false;
-          chain.unshift(...cand.pts.slice(0, -1));
+          before.push(cand.pts);
+          head = cand.pts[0];
           extended = true;
           break;
         }
       }
     }
 
-    merged.push(chain);
+    if (before.length) {
+      const joined = [];
+      for (let b = before.length - 1; b >= 0; b--) {
+        const part = before[b];
+        for (let k = 0; k < part.length - 1; k++) joined.push(part[k]);
+      }
+      for (let k = 0; k < chain.length; k++) joined.push(chain[k]);
+      merged.push(joined);
+    } else {
+      merged.push(chain);
+    }
   }
 
   return merged;
@@ -270,6 +290,8 @@ function createCoastlineOverlay(map, maps, cfg) {
       strokeOpacity,
       fillOpacity: 0,
       clickable: false,
+      // Once fully faded out, stop drawing instead of drawing at 0% opacity.
+      visible: clamped > 0,
       zIndex: 2
     });
 
@@ -280,6 +302,7 @@ function createCoastlineOverlay(map, maps, cfg) {
         strokeOpacity: glowOpacity,
         fillOpacity: 0,
         clickable: false,
+        visible: clamped > 0,
         zIndex: 1
       });
     }
@@ -361,6 +384,7 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
   let pendingRange = null;
   let batchComplete = false;
   let lastStep = null;
+  let attached = true;   // are the lines currently on the globe?
 
   function computeGlobeColors(range) {
     const step = computeFadeFactor(range, cfg.fadeStartRange, cfg.fadeEndRange, true, cfg.opacitySteps);
@@ -383,10 +407,30 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
     if (!force && colors.step === lastStep) return;
     lastStep = colors.step;
 
+    // Fully faded out: take the lines off the globe so the renderer has
+    // nothing to process. They are put back when the camera moves out again.
+    if (colors.step === 0) {
+      detachAll();
+      return;
+    }
+    attachAll();
+
     for (const pl of polylines) {
       pl.strokeColor = colors.strokeColor;
       pl.outerColor = colors.outerColor;
     }
+  }
+
+  function detachAll() {
+    if (!attached) return;
+    attached = false;
+    for (const pl of polylines) pl.remove();
+  }
+
+  function attachAll() {
+    if (attached) return;
+    attached = true;
+    globe.append(...polylines);
   }
 
   function scheduleFadeForRange(range, force = false) {
