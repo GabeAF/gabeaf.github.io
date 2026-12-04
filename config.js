@@ -22,8 +22,10 @@ window.ATLAS_CONFIG = {
     globeMode: 'ROADMAP', // globe look: 'ROADMAP' | 'HYBRID' | 'SATELLITE'
     coastlines: {
       enabled: true,
-      midZoomThreshold: 4,
-      highZoomThreshold: 7
+      fadeStartZoom: 7.5,
+      fadeEndZoom: 10.5,
+      fadeStartRange: 1000000,
+      fadeEndRange: 200000
     }
   }
 };
