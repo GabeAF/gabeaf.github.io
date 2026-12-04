@@ -5,7 +5,7 @@ import { centerOf } from '../util.js';
 let googlePromise = null;
 let reportError = () => {};
 
-// Local GeoJSON files hosted in your repository
+// Resolved relative to index.html for files stored in /js/providers/data/
 const DEFAULT_COASTLINE_URLS = {
   low: './js/providers/data/ne_110m_coastline.geojson',
   mid: './js/providers/data/ne_50m_coastline.geojson',
@@ -132,6 +132,26 @@ function addCoastlineLayer(map, maps, config, dark) {
     }
   }
 
+  async function loadTierIntoMain(tier, url, token) {
+    try {
+      const res = await fetch(url, { cache: 'no-cache' });
+      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+      const geojson = await res.json();
+      if (disposed || token !== loadToken) return;
+      map.data.addGeoJson(geojson);
+
+      const currentZoom = map.getZoom() ?? 2;
+      applyStylesForZoom(currentZoom);
+      if (currentZoom <= glowMaxZoom && glowOpacity > 0) {
+        syncGlowFeaturesFromMain(token);
+      }
+    } catch (err) {
+      if (!disposed && token === loadToken) {
+        console.warn(`[coastlines] Failed to load "${tier}" tier from "${url}":`, err);
+      }
+    }
+  }
+
   function syncForCurrentView() {
     if (disposed) return;
     const zoom = map.getZoom() ?? 2;
@@ -144,15 +164,7 @@ function addCoastlineLayer(map, maps, config, dark) {
       clearDataLayer(map.data);
       clearDataLayer(glowLayer);
       applyStylesForZoom(zoom);
-
-      map.data.loadGeoJson(targetUrl, null, () => {
-        if (disposed || token !== loadToken) return;
-        const currentZoom = map.getZoom() ?? zoom;
-        applyStylesForZoom(currentZoom);
-        if (currentZoom <= glowMaxZoom && glowOpacity > 0) {
-          syncGlowFeaturesFromMain(token);
-        }
-      });
+      loadTierIntoMain(desiredTier, targetUrl, token);
     } else {
       applyStylesForZoom(zoom);
       if (zoom <= glowMaxZoom && glowOpacity > 0 && glowLayer.getMap()) {
