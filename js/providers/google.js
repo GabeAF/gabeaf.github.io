@@ -535,11 +535,3 @@ async function createGlobe(container, maps, { points, config, dark, onSelect, on
     }
   };
 }
-```[cite: 4, 6]
-
-### What Changed
-* **`geojsonCache` & `fetchGeoJsonCached`:** Stores each tier's fetch/parse promise by URL so `ne_110m_coastline.geojson`, `ne_50m_coastline.geojson`, and `ne_10m_coastline.geojson` are only downloaded and parsed once per session across both flat map and 3D globe views[cite: 4].
-* **`preloadCoastlineTiers`:** Loads the starting tier immediately and queues the remaining two tiers 400 ms later so subsequent zoom tier switches don't wait on network fetches.
-* **Cleanup safety:** Cancels the background preload timer when `cleanupCoastlines()` runs (such as when switching views or providers).
-
-<FollowUp label="Want to check how quickly tier switches feel once preloaded, or adjust the preload delay?" query="How can I adjust the background preload delay or only preload the mid tier first if my 10m file is large?"/>
