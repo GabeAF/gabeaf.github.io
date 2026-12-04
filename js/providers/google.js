@@ -12,6 +12,47 @@ const DEFAULT_COASTLINE_URLS = {
   high: './js/providers/data/ne_10m_coastline.geojson'
 };
 
+// Shared session cache for fetched & parsed GeoJSON objects by URL
+const geojsonCache = new globalThis.Map();
+
+function fetchGeoJsonCached(url) {
+  if (geojsonCache.has(url)) {
+    return geojsonCache.get(url);
+  }
+
+  const promise = fetch(url, { cache: 'no-cache' })
+    .then(res => {
+      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+      return res.json();
+    })
+    .catch(err => {
+      // Allow retries if a transient network error occurred
+      geojsonCache.delete(url);
+      throw err;
+    });
+
+  geojsonCache.set(url, promise);
+  return promise;
+}
+
+function preloadCoastlineTiers(urls, priorityTier) {
+  const order = [priorityTier, 'low', 'mid', 'high'].filter(
+    (tier, idx, arr) => tier && urls[tier] && arr.indexOf(tier) === idx
+  );
+
+  // Start priority tier immediately; stagger background tiers slightly so initial render stays smooth
+  const [firstTier, ...restTiers] = order;
+  if (firstTier) fetchGeoJsonCached(urls[firstTier]).catch(() => {});
+
+  const timer = setTimeout(() => {
+    for (const tier of restTiers) {
+      fetchGeoJsonCached(urls[tier]).catch(() => {});
+    }
+  }, 400);
+
+  return () => clearTimeout(timer);
+}
+
 function loadGoogle(key) {
   if (window.google?.maps?.importLibrary) return Promise.resolve(window.google.maps);
   if (googlePromise) return googlePromise;
@@ -196,9 +237,7 @@ function addCoastlineLayer(map, maps, config, dark) {
 
   async function loadTierIntoMain(tier, url, token) {
     try {
-      const res = await fetch(url, { cache: 'no-cache' });
-      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-      const geojson = await res.json();
+      const geojson = await fetchGeoJsonCached(url);
       if (disposed || token !== loadToken) return;
       map.data.addGeoJson(geojson);
 
@@ -237,12 +276,16 @@ function addCoastlineLayer(map, maps, config, dark) {
     }
   }
 
+  const initialTier = getTierForZoom(map.getZoom() ?? 2, cfg.midZoomThreshold, cfg.highZoomThreshold);
+  const stopPreload = preloadCoastlineTiers(cfg.urls, initialTier);
+
   syncForCurrentView();
   const zoomListener = map.addListener('zoom_changed', syncForCurrentView);
 
   return () => {
     disposed = true;
     loadToken++;
+    stopPreload();
     maps.event.removeListener(zoomListener);
     glowLayer.setMap(null);
     clearDataLayer(map.data);
@@ -297,9 +340,7 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
 
   async function loadTierIntoGlobe(tier, url, range, token) {
     try {
-      const res = await fetch(url, { cache: 'no-cache' });
-      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-      const geojson = await res.json();
+      const geojson = await fetchGeoJsonCached(url);
       if (disposed || token !== loadToken) return;
 
       const paths = extractLinePaths(geojson);
@@ -348,12 +389,16 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
     }
   }
 
+  const initialTier = getTierForRange(globe.range ?? 20000000, cfg.midRangeThreshold, cfg.highRangeThreshold);
+  const stopPreload = preloadCoastlineTiers(cfg.urls, initialTier);
+
   syncForCurrentRange();
   globe.addEventListener('gmp-rangechange', syncForCurrentRange);
 
   return () => {
     disposed = true;
     loadToken++;
+    stopPreload();
     globe.removeEventListener('gmp-rangechange', syncForCurrentRange);
     clearPolylines();
   };
@@ -490,3 +535,11 @@ async function createGlobe(container, maps, { points, config, dark, onSelect, on
     }
   };
 }
+```[cite: 4, 6]
+
+### What Changed
+* **`geojsonCache` & `fetchGeoJsonCached`:** Stores each tier's fetch/parse promise by URL so `ne_110m_coastline.geojson`, `ne_50m_coastline.geojson`, and `ne_10m_coastline.geojson` are only downloaded and parsed once per session across both flat map and 3D globe views[cite: 4].
+* **`preloadCoastlineTiers`:** Loads the starting tier immediately and queues the remaining two tiers 400 ms later so subsequent zoom tier switches don't wait on network fetches.
+* **Cleanup safety:** Cancels the background preload timer when `cleanupCoastlines()` runs (such as when switching views or providers).
+
+<FollowUp label="Want to check how quickly tier switches feel once preloaded, or adjust the preload delay?" query="How can I adjust the background preload delay or only preload the mid tier first if my 10m file is large?"/>
