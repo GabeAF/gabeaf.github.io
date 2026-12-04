@@ -25,7 +25,8 @@ window.ATLAS_CONFIG = {
       fadeStartZoom: 7.8,
       fadeEndZoom: 10.8,
       fadeStartRange: 600000,
-      fadeEndRange: 140000
+      fadeEndRange: 140000,
+      opacitySteps: 8
     }
   }
 };
