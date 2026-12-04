@@ -77,16 +77,28 @@ function clamp01(value) {
   return Math.max(0, Math.min(1, value));
 }
 
-function computeFadeFactor(current, startThreshold, endThreshold, lowerIsCloser) {
-  if (startThreshold === endThreshold) return current <= endThreshold ? 0 : 1;
-  if (lowerIsCloser) {
-    if (current >= startThreshold) return 1;
-    if (current <= endThreshold) return 0;
-    return clamp01((current - endThreshold) / (startThreshold - endThreshold));
+function quantizeToSteps(factor, stepCount = 4) {
+  const clamped = clamp01(factor);
+  if (clamped <= 0) return 0;
+  if (clamped >= 1) return 1;
+  const steps = Math.max(1, Math.round(stepCount));
+  return Math.round(clamped * steps) / steps;
+}
+
+function computeFadeFactor(current, startThreshold, endThreshold, lowerIsCloser, stepCount = 4) {
+  let raw = 1;
+  if (startThreshold === endThreshold) {
+    raw = current <= endThreshold ? 0 : 1;
+  } else if (lowerIsCloser) {
+    if (current >= startThreshold) raw = 1;
+    else if (current <= endThreshold) raw = 0;
+    else raw = (current - endThreshold) / (startThreshold - endThreshold);
+  } else {
+    if (current <= startThreshold) raw = 1;
+    else if (current >= endThreshold) raw = 0;
+    else raw = (endThreshold - current) / (endThreshold - startThreshold);
   }
-  if (current <= startThreshold) return 1;
-  if (current >= endThreshold) return 0;
-  return clamp01((endThreshold - current) / (endThreshold - startThreshold));
+  return quantizeToSteps(raw, stepCount);
 }
 
 function getCoastlineConfig(config, dark) {
@@ -105,6 +117,7 @@ function getCoastlineConfig(config, dark) {
     fadeEndZoom: coastlineCfg.fadeEndZoom ?? 10.8,
     fadeStartRange: coastlineCfg.fadeStartRange ?? 600000,
     fadeEndRange: coastlineCfg.fadeEndRange ?? 140000,
+    opacitySteps: coastlineCfg.opacitySteps ?? 4,
     strokeColor,
     baseStrokeWeight,
     strokeOpacity,
@@ -301,7 +314,7 @@ function addCoastlineLayer(map, maps, config, dark) {
   function syncForZoom() {
     if (disposed) return;
     const zoom = map.getZoom() ?? 2;
-    const factor = computeFadeFactor(zoom, cfg.fadeStartZoom, cfg.fadeEndZoom, false);
+    const factor = computeFadeFactor(zoom, cfg.fadeStartZoom, cfg.fadeEndZoom, false, cfg.opacitySteps);
     overlay.setOpacity(factor);
   }
 
@@ -310,7 +323,10 @@ function addCoastlineLayer(map, maps, config, dark) {
       if (disposed) return;
       overlay.load(geojson);
       const zoom = map.getZoom() ?? 2;
-      overlay.setOpacity(computeFadeFactor(zoom, cfg.fadeStartZoom, cfg.fadeEndZoom, false), true);
+      overlay.setOpacity(
+        computeFadeFactor(zoom, cfg.fadeStartZoom, cfg.fadeEndZoom, false, cfg.opacitySteps),
+        true
+      );
     })
     .catch(err => {
       if (!disposed) {
@@ -344,21 +360,17 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
   let styleRafId = null;
   let pendingRange = null;
   let batchComplete = false;
-  let lastBucket = null;
-  let alreadyZero = false;
+  let lastStep = null;
 
   function computeGlobeColors(range) {
-    const factor = computeFadeFactor(range, cfg.fadeStartRange, cfg.fadeEndRange, true);
-    // 0.1 steps give smooth transitions while cutting style churn during rapid zooming
-    const bucket = Math.round(factor * 10) / 10;
-    const strokeAlpha = bucket * cfg.strokeOpacity;
+    const step = computeFadeFactor(range, cfg.fadeStartRange, cfg.fadeEndRange, true, cfg.opacitySteps);
+    const strokeAlpha = step * cfg.strokeOpacity;
     const glowAlpha = cfg.glowOpacity > 0
-      ? Math.min(0.6, bucket * cfg.glowOpacity * globeGlowBoost)
+      ? Math.min(0.6, step * cfg.glowOpacity * globeGlowBoost)
       : 0;
 
     return {
-      bucket,
-      isZero: bucket <= 0,
+      step,
       strokeColor: withAlphaHex(rgbStroke, strokeAlpha),
       outerColor: globeOuterWidth > 0 ? withAlphaHex(rgbOuter, glowAlpha) : '#00000000',
       outerWidth: globeOuterWidth
@@ -368,11 +380,8 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
   function flushFadeForRange(range, force = false) {
     if (disposed || !batchComplete) return;
     const colors = computeGlobeColors(range);
-    if (!force && colors.bucket === lastBucket) return;
-    if (!force && colors.isZero && alreadyZero) return;
-
-    lastBucket = colors.bucket;
-    alreadyZero = colors.isZero;
+    if (!force && colors.step === lastStep) return;
+    lastStep = colors.step;
 
     for (const pl of polylines) {
       pl.strokeColor = colors.strokeColor;
