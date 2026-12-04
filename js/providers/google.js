@@ -155,7 +155,6 @@ function mergeConnectedPaths(rawPaths) {
 
     const chain = cur.pts.slice();
 
-    // Extend forward from chain end
     let extended = true;
     while (extended) {
       extended = false;
@@ -173,7 +172,6 @@ function mergeConnectedPaths(rawPaths) {
       }
     }
 
-    // Extend backward from chain start
     extended = true;
     while (extended) {
       extended = false;
@@ -335,8 +333,8 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
 
   const rgbStroke = toRgbHex(cfg.strokeColor, dark ? '#00ffcc' : '#0088cc');
   const rgbOuter = toRgbHex(cfg.glowColor, rgbStroke);
-  const globeStrokeWidth = Math.max(1.8, cfg.baseStrokeWeight * 1.35);
-  const globeGlowBoost = dark ? 1.65 : 1.5;
+  const globeStrokeWidth = Math.max(2.4, cfg.baseStrokeWeight * 1.8);
+  const globeGlowBoost = dark ? 1.8 : 1.6;
   const BATCH_SIZE = 250;
 
   let polylines = [];
@@ -348,11 +346,10 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
 
   function computeGlobeColors(range) {
     const factor = computeFadeFactor(range, cfg.fadeStartRange, cfg.fadeEndRange, true);
-    // Coarser 0.05 steps reduce style property churn during smooth zooming
     const bucket = Math.round(factor * 20) / 20;
     const strokeAlpha = bucket * cfg.strokeOpacity;
     const glowAlpha = cfg.glowOpacity > 0
-      ? Math.min(0.65, bucket * cfg.glowOpacity * globeGlowBoost)
+      ? Math.min(0.6, bucket * cfg.glowOpacity * globeGlowBoost)
       : 0;
     const hasGlow = glowAlpha > 0.01;
 
@@ -361,7 +358,8 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
       isZero: bucket <= 0,
       strokeColor: withAlphaHex(rgbStroke, strokeAlpha),
       outerColor: hasGlow ? withAlphaHex(rgbOuter, glowAlpha) : '#00000000',
-      outerWidth: hasGlow ? 2.0 : 0
+      // Polyline3DElement requires outerWidth in [0, 1]
+      outerWidth: hasGlow ? 0.75 : 0
     };
   }
 
