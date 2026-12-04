@@ -258,33 +258,39 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
 
   const rgbStroke = toRgbHex(cfg.strokeColor, dark ? '#00ffcc' : '#0088cc');
   const rgbOuter = toRgbHex(cfg.glowColor, rgbStroke);
-  const BATCH_SIZE = 200;
+  const globeStrokeWidth = Math.max(1.8, cfg.baseStrokeWeight * 1.35);
+  // Boost glow alpha slightly on 3D globe so the outer halo reads similarly to the flat glow layer
+  const globeGlowBoost = dark ? 1.65 : 1.5;
+  const BATCH_SIZE = 250;
 
   let polylines = [];
   let disposed = false;
   let rafId = null;
-  let lastAlphaBucket = null;
+  let lastBucket = null;
 
   function computeGlobeColors(range) {
     const factor = computeFadeFactor(range, cfg.fadeStartRange, cfg.fadeEndRange, true);
-    const bucket = Math.round(factor * 100) / 100;
+    // Quantize to 0.05 steps so smooth zooming updates without per-frame churn
+    const bucket = Math.round(factor * 20) / 20;
     const strokeAlpha = bucket * cfg.strokeOpacity;
-    const glowAlpha = cfg.glowOpacity > 0 ? bucket * cfg.glowOpacity : 0;
-    const showOuter = glowAlpha > 0.005;
+    const glowAlpha = cfg.glowOpacity > 0
+      ? Math.min(0.65, bucket * cfg.glowOpacity * globeGlowBoost)
+      : 0;
+    const hasGlow = glowAlpha > 0.01;
 
     return {
       bucket,
       strokeColor: withAlphaHex(rgbStroke, strokeAlpha),
-      outerColor: showOuter ? withAlphaHex(rgbOuter, glowAlpha) : withAlphaHex(rgbStroke, 0),
-      outerWidth: showOuter ? 0.35 : 0
+      outerColor: hasGlow ? withAlphaHex(rgbOuter, glowAlpha) : '#00000000',
+      outerWidth: hasGlow ? 2.0 : 0
     };
   }
 
   function applyFadeForRange(range, force = false) {
     if (disposed) return;
     const colors = computeGlobeColors(range);
-    if (!force && colors.bucket === lastAlphaBucket) return;
-    lastAlphaBucket = colors.bucket;
+    if (!force && colors.bucket === lastBucket) return;
+    lastBucket = colors.bucket;
 
     for (const pl of polylines) {
       pl.strokeColor = colors.strokeColor;
@@ -298,7 +304,7 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
       if (disposed) return;
       const paths = extractLinePaths(geojson);
       const initialColors = computeGlobeColors(globe.range ?? 20000000);
-      lastAlphaBucket = initialColors.bucket;
+      lastBucket = initialColors.bucket;
 
       let index = 0;
       const step = () => {
@@ -310,7 +316,7 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
         for (; index < end; index++) {
           const pl = new Polyline3DElement({
             strokeColor: colors.strokeColor,
-            strokeWidth: cfg.baseStrokeWeight,
+            strokeWidth: globeStrokeWidth,
             outerColor: colors.outerColor,
             outerWidth: colors.outerWidth,
             altitudeMode: 'CLAMP_TO_GROUND',
