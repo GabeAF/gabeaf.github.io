@@ -156,50 +156,86 @@ function extractLinePaths(geojson) {
   return paths;
 }
 
-function addCoastlineLayer(map, maps, config, dark) {
-  const cfg = getCoastlineConfig(config, dark);
-  if (!cfg.enabled) return () => {};
-
-  const glowLayer = new maps.Data({ map });
-  let disposed = false;
+/**
+ * Groups the main coastline layer and glow layer into a single overlay object
+ * so opacity changes update the overlay together without reloading GeoJSON.
+ */
+function createCoastlineOverlay(map, maps, cfg) {
+  const mainLayer = map.data;
+  const glowLayer = cfg.glowOpacity > 0 ? new maps.Data({ map }) : null;
   let loaded = false;
-  let lastStyleKey = null;
+  let disposed = false;
+  let lastOpacityKey = null;
 
-  function applyFadeForZoom(zoom, force = false) {
+  function setOpacity(factor, force = false) {
     if (disposed || !loaded) return;
-    const factor = computeFadeFactor(zoom, cfg.fadeStartZoom, cfg.fadeEndZoom, false);
-    const effectiveStrokeOpacity = Number((cfg.strokeOpacity * factor).toFixed(3));
-    const effectiveGlowOpacity = Number((cfg.glowOpacity * factor).toFixed(3));
-    const styleKey = `${effectiveStrokeOpacity}|${effectiveGlowOpacity}`;
-    if (!force && styleKey === lastStyleKey) return;
-    lastStyleKey = styleKey;
+    const clamped = clamp01(factor);
+    const strokeOpacity = Number((cfg.strokeOpacity * clamped).toFixed(3));
+    const glowOpacity = glowLayer ? Number((cfg.glowOpacity * clamped).toFixed(3)) : 0;
+    const key = `${strokeOpacity}|${glowOpacity}`;
+    if (!force && key === lastOpacityKey) return;
+    lastOpacityKey = key;
 
-    map.data.setStyle({
+    mainLayer.setStyle({
       strokeColor: cfg.strokeColor,
       strokeWeight: cfg.baseStrokeWeight,
-      strokeOpacity: effectiveStrokeOpacity,
+      strokeOpacity,
       fillOpacity: 0,
       clickable: false,
       zIndex: 2
     });
 
-    glowLayer.setStyle({
-      strokeColor: cfg.glowColor,
-      strokeWeight: cfg.glowWeight,
-      strokeOpacity: effectiveGlowOpacity,
-      fillOpacity: 0,
-      clickable: false,
-      zIndex: 1
-    });
+    if (glowLayer) {
+      glowLayer.setStyle({
+        strokeColor: cfg.glowColor,
+        strokeWeight: cfg.glowWeight,
+        strokeOpacity: glowOpacity,
+        fillOpacity: 0,
+        clickable: false,
+        zIndex: 1
+      });
+    }
+  }
+
+  function load(geojson) {
+    if (disposed || loaded) return;
+    mainLayer.addGeoJson(geojson);
+    if (glowLayer) glowLayer.addGeoJson(geojson);
+    loaded = true;
+  }
+
+  function destroy() {
+    disposed = true;
+    if (glowLayer) {
+      glowLayer.setMap(null);
+      clearDataLayer(glowLayer);
+    }
+    clearDataLayer(mainLayer);
+  }
+
+  return { load, setOpacity, destroy };
+}
+
+function addCoastlineLayer(map, maps, config, dark) {
+  const cfg = getCoastlineConfig(config, dark);
+  if (!cfg.enabled) return () => {};
+
+  const overlay = createCoastlineOverlay(map, maps, cfg);
+  let disposed = false;
+
+  function syncForZoom() {
+    if (disposed) return;
+    const zoom = map.getZoom() ?? 2;
+    const factor = computeFadeFactor(zoom, cfg.fadeStartZoom, cfg.fadeEndZoom, false);
+    overlay.setOpacity(factor);
   }
 
   fetchGeoJsonCached(cfg.url)
     .then(geojson => {
       if (disposed) return;
-      map.data.addGeoJson(geojson);
-      if (cfg.glowOpacity > 0) glowLayer.addGeoJson(geojson);
-      loaded = true;
-      applyFadeForZoom(map.getZoom() ?? 2, true);
+      overlay.load(geojson);
+      const zoom = map.getZoom() ?? 2;
+      overlay.setOpacity(computeFadeFactor(zoom, cfg.fadeStartZoom, cfg.fadeEndZoom, false), true);
     })
     .catch(err => {
       if (!disposed) {
@@ -207,17 +243,12 @@ function addCoastlineLayer(map, maps, config, dark) {
       }
     });
 
-  const zoomListener = map.addListener('zoom_changed', () => {
-    applyFadeForZoom(map.getZoom() ?? 2);
-  });
+  const zoomListener = map.addListener('zoom_changed', syncForZoom);
 
   return () => {
     disposed = true;
     maps.event.removeListener(zoomListener);
-    glowLayer.setMap(null);
-    map.data.setMap(null);
-    clearDataLayer(glowLayer);
-    clearDataLayer(map.data);
+    overlay.destroy();
   };
 }
 
@@ -244,7 +275,7 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
     return {
       bucket,
       strokeColor: withAlphaHex(rgbStroke, strokeAlpha),
-      outerColor: showOuter ? withAlphaHex(rgbOuter, glowAlpha) : withAlphaHex(rgbStroke, strokeAlpha),
+      outerColor: showOuter ? withAlphaHex(rgbOuter, glowAlpha) : withAlphaHex(rgbStroke, 0),
       outerWidth: showOuter ? 0.35 : 0
     };
   }
