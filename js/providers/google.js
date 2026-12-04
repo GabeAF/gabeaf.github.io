@@ -120,6 +120,83 @@ function clearDataLayer(dataLayer) {
   for (const feature of toRemove) dataLayer.remove(feature);
 }
 
+function pointsMatch(a, b, eps = 1e-6) {
+  return Math.abs(a.lat - b.lat) <= eps && Math.abs(a.lng - b.lng) <= eps;
+}
+
+function mergeConnectedPaths(rawPaths) {
+  if (rawPaths.length <= 1) return rawPaths;
+
+  const startIndex = new globalThis.Map();
+  const endIndex = new globalThis.Map();
+  const keyOf = pt => `${pt.lat.toFixed(5)},${pt.lng.toFixed(5)}`;
+
+  const registerEndpoint = (map, pt, pathIdx) => {
+    const k = keyOf(pt);
+    let list = map.get(k);
+    if (!list) {
+      list = [];
+      map.set(k, list);
+    }
+    list.push(pathIdx);
+  };
+
+  const segments = rawPaths.map(p => ({ pts: p, active: true }));
+  for (let i = 0; i < segments.length; i++) {
+    registerEndpoint(startIndex, segments[i].pts[0], i);
+    registerEndpoint(endIndex, segments[i].pts[segments[i].pts.length - 1], i);
+  }
+
+  const merged = [];
+  for (let i = 0; i < segments.length; i++) {
+    const cur = segments[i];
+    if (!cur.active) continue;
+    cur.active = false;
+
+    const chain = cur.pts.slice();
+
+    // Extend forward from chain end
+    let extended = true;
+    while (extended) {
+      extended = false;
+      const tail = chain[chain.length - 1];
+      const candidates = startIndex.get(keyOf(tail)) || [];
+      for (const idx of candidates) {
+        const cand = segments[idx];
+        if (!cand || !cand.active) continue;
+        if (pointsMatch(tail, cand.pts[0])) {
+          cand.active = false;
+          chain.push(...cand.pts.slice(1));
+          extended = true;
+          break;
+        }
+      }
+    }
+
+    // Extend backward from chain start
+    extended = true;
+    while (extended) {
+      extended = false;
+      const head = chain[0];
+      const candidates = endIndex.get(keyOf(head)) || [];
+      for (const idx of candidates) {
+        const cand = segments[idx];
+        if (!cand || !cand.active) continue;
+        if (pointsMatch(cand.pts[cand.pts.length - 1], head)) {
+          cand.active = false;
+          chain.unshift(...cand.pts.slice(0, -1));
+          extended = true;
+          break;
+        }
+      }
+    }
+
+    merged.push(chain);
+  }
+
+  return merged;
+}
+
 function extractLinePaths(geojson) {
   const paths = [];
   const toLatLngPath = coords => {
@@ -153,7 +230,7 @@ function extractLinePaths(geojson) {
     visitGeometry(geojson);
   }
 
-  return paths;
+  return mergeConnectedPaths(paths);
 }
 
 /**
@@ -259,18 +336,19 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
   const rgbStroke = toRgbHex(cfg.strokeColor, dark ? '#00ffcc' : '#0088cc');
   const rgbOuter = toRgbHex(cfg.glowColor, rgbStroke);
   const globeStrokeWidth = Math.max(1.8, cfg.baseStrokeWeight * 1.35);
-  // Boost glow alpha slightly on 3D globe so the outer halo reads similarly to the flat glow layer
   const globeGlowBoost = dark ? 1.65 : 1.5;
   const BATCH_SIZE = 250;
 
   let polylines = [];
   let disposed = false;
   let rafId = null;
+  let batchComplete = false;
   let lastBucket = null;
+  let alreadyZero = false;
 
   function computeGlobeColors(range) {
     const factor = computeFadeFactor(range, cfg.fadeStartRange, cfg.fadeEndRange, true);
-    // Quantize to 0.05 steps so smooth zooming updates without per-frame churn
+    // Coarser 0.05 steps reduce style property churn during smooth zooming
     const bucket = Math.round(factor * 20) / 20;
     const strokeAlpha = bucket * cfg.strokeOpacity;
     const glowAlpha = cfg.glowOpacity > 0
@@ -280,6 +358,7 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
 
     return {
       bucket,
+      isZero: bucket <= 0,
       strokeColor: withAlphaHex(rgbStroke, strokeAlpha),
       outerColor: hasGlow ? withAlphaHex(rgbOuter, glowAlpha) : '#00000000',
       outerWidth: hasGlow ? 2.0 : 0
@@ -287,10 +366,13 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
   }
 
   function applyFadeForRange(range, force = false) {
-    if (disposed) return;
+    if (disposed || !batchComplete) return;
     const colors = computeGlobeColors(range);
     if (!force && colors.bucket === lastBucket) return;
+    if (!force && colors.isZero && alreadyZero) return;
+
     lastBucket = colors.bucket;
+    alreadyZero = colors.isZero;
 
     for (const pl of polylines) {
       pl.strokeColor = colors.strokeColor;
@@ -303,8 +385,6 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
     .then(geojson => {
       if (disposed) return;
       const paths = extractLinePaths(geojson);
-      const initialColors = computeGlobeColors(globe.range ?? 20000000);
-      lastBucket = initialColors.bucket;
 
       let index = 0;
       const step = () => {
@@ -320,7 +400,7 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
             outerColor: colors.outerColor,
             outerWidth: colors.outerWidth,
             altitudeMode: 'CLAMP_TO_GROUND',
-            drawsOccludedSegments: true
+            drawsOccludedSegments: false
           });
           pl.path = paths[index];
           globe.append(pl);
@@ -329,6 +409,9 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
 
         if (index < paths.length) {
           rafId = requestAnimationFrame(step);
+        } else {
+          batchComplete = true;
+          applyFadeForRange(globe.range ?? 20000000, true);
         }
       };
 
