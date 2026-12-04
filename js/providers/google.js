@@ -6,11 +6,7 @@ let googlePromise = null;
 let reportError = () => {};
 
 // Resolved relative to index.html for files stored in /js/providers/data/
-const DEFAULT_COASTLINE_URLS = {
-  low: './js/providers/data/ne_110m_coastline.geojson',
-  mid: './js/providers/data/ne_50m_coastline.geojson',
-  high: './js/providers/data/ne_10m_coastline.geojson'
-};
+const DEFAULT_50M_URL = './js/providers/data/ne_50m_coastline.geojson';
 
 // Shared session cache for fetched & parsed GeoJSON objects by URL
 const geojsonCache = new globalThis.Map();
@@ -32,23 +28,6 @@ function fetchGeoJsonCached(url) {
 
   geojsonCache.set(url, promise);
   return promise;
-}
-
-function preloadCoastlineTiers(urls, priorityTier) {
-  const order = [priorityTier, 'low', 'mid', 'high'].filter(
-    (tier, idx, arr) => tier && urls[tier] && arr.indexOf(tier) === idx
-  );
-
-  const [firstTier, ...restTiers] = order;
-  if (firstTier) fetchGeoJsonCached(urls[firstTier]).catch(() => {});
-
-  const timer = setTimeout(() => {
-    for (const tier of restTiers) {
-      fetchGeoJsonCached(urls[tier]).catch(() => {});
-    }
-  }, 400);
-
-  return () => clearTimeout(timer);
 }
 
 function loadGoogle(key) {
@@ -84,6 +63,24 @@ function toHexColor(color, fallback = '#00ffcc') {
   return fallback;
 }
 
+function clamp01(value) {
+  return Math.max(0, Math.min(1, value));
+}
+
+function computeFadeFactor(current, startThreshold, endThreshold, lowerIsCloser) {
+  if (startThreshold === endThreshold) return current <= endThreshold ? 0 : 1;
+  if (lowerIsCloser) {
+    // Globe range decreases as you zoom in (e.g., 1,000,000m -> 200,000m)
+    if (current >= startThreshold) return 1;
+    if (current <= endThreshold) return 0;
+    return clamp01((current - endThreshold) / (startThreshold - endThreshold));
+  }
+  // Flat map zoom increases as you zoom in (e.g., zoom 7.5 -> 10.5)
+  if (current <= startThreshold) return 1;
+  if (current >= endThreshold) return 0;
+  return clamp01((endThreshold - current) / (endThreshold - startThreshold));
+}
+
 function getCoastlineConfig(config, dark) {
   const coastlineCfg = config.google?.coastlines || {};
   const strokeColor = coastlineCfg.strokeColor || (dark ? '#00ffcc' : '#0088cc');
@@ -95,17 +92,11 @@ function getCoastlineConfig(config, dark) {
 
   return {
     enabled: coastlineCfg.enabled !== false,
-    urls: {
-      low: coastlineCfg.lowZoomUrl || coastlineCfg.urls?.low || DEFAULT_COASTLINE_URLS.low,
-      mid: coastlineCfg.midZoomUrl || coastlineCfg.urls?.mid || DEFAULT_COASTLINE_URLS.mid,
-      high: coastlineCfg.highZoomUrl || coastlineCfg.urls?.high || DEFAULT_COASTLINE_URLS.high
-    },
-    midZoomThreshold: coastlineCfg.midZoomThreshold ?? 4,
-    highZoomThreshold: coastlineCfg.highZoomThreshold ?? 7,
-    glowMaxZoom: coastlineCfg.glowMaxZoom ?? ((coastlineCfg.midZoomThreshold ?? 4) - 1),
-    midRangeThreshold: coastlineCfg.midRangeThreshold ?? 6000000,
-    highRangeThreshold: coastlineCfg.highRangeThreshold ?? 1500000,
-    glowMaxRange: coastlineCfg.glowMaxRange ?? (coastlineCfg.midRangeThreshold ?? 6000000),
+    url: coastlineCfg.url || coastlineCfg.midZoomUrl || coastlineCfg.urls?.mid || DEFAULT_50M_URL,
+    fadeStartZoom: coastlineCfg.fadeStartZoom ?? 7.5,
+    fadeEndZoom: coastlineCfg.fadeEndZoom ?? 10.5,
+    fadeStartRange: coastlineCfg.fadeStartRange ?? 1000000,
+    fadeEndRange: coastlineCfg.fadeEndRange ?? 200000,
     strokeColor,
     baseStrokeWeight,
     strokeOpacity,
@@ -119,18 +110,6 @@ function clearDataLayer(dataLayer) {
   const toRemove = [];
   dataLayer.forEach(feature => toRemove.push(feature));
   for (const feature of toRemove) dataLayer.remove(feature);
-}
-
-function getTierForZoom(zoom, midThreshold, highThreshold) {
-  if (zoom >= highThreshold) return 'high';
-  if (zoom >= midThreshold) return 'mid';
-  return 'low';
-}
-
-function getTierForRange(range, midRangeThreshold, highRangeThreshold) {
-  if (range <= highRangeThreshold) return 'high';
-  if (range <= midRangeThreshold) return 'mid';
-  return 'low';
 }
 
 function extractLinePaths(geojson) {
@@ -174,41 +153,39 @@ function addCoastlineLayer(map, maps, config, dark) {
   if (!cfg.enabled) return () => {};
 
   const glowLayer = new maps.Data({ map });
-
-  let activeTier = null;
-  let loadToken = 0;
   let disposed = false;
-  let lastMainWeight = null;
-  let lastGlowVisible = null;
+  let loaded = false;
+  let lastStyleKey = null;
 
-  function applyStylesForZoom(zoom) {
-    const weightByTier = {
-      low: cfg.baseStrokeWeight,
-      mid: Math.max(1, cfg.baseStrokeWeight * 0.85),
-      high: Math.max(0.8, cfg.baseStrokeWeight * 0.7)
-    };
-    const effectiveWeight = weightByTier[activeTier] ?? cfg.baseStrokeWeight;
+  function applyFadeForZoom(zoom, force = false) {
+    if (disposed || !loaded) return;
+    const factor = computeFadeFactor(zoom, cfg.fadeStartZoom, cfg.fadeEndZoom, false);
+    const effectiveStrokeOpacity = Number((cfg.strokeOpacity * factor).toFixed(3));
+    const effectiveGlowOpacity = Number((cfg.glowOpacity * factor).toFixed(3));
+    const styleKey = `${effectiveStrokeOpacity}|${effectiveGlowOpacity}`;
+    if (!force && styleKey === lastStyleKey) return;
+    lastStyleKey = styleKey;
 
-    if (effectiveWeight !== lastMainWeight) {
-      lastMainWeight = effectiveWeight;
+    const visible = effectiveStrokeOpacity > 0;
+    map.data.setMap(visible ? map : null);
+    if (visible) {
       map.data.setStyle({
         strokeColor: cfg.strokeColor,
-        strokeWeight: effectiveWeight,
-        strokeOpacity: cfg.strokeOpacity,
+        strokeWeight: cfg.baseStrokeWeight,
+        strokeOpacity: effectiveStrokeOpacity,
         fillOpacity: 0,
         clickable: false,
         zIndex: 2
       });
     }
 
-    const showGlow = cfg.glowOpacity > 0 && zoom <= cfg.glowMaxZoom;
-    if (showGlow !== lastGlowVisible) {
-      lastGlowVisible = showGlow;
-      glowLayer.setMap(showGlow ? map : null);
+    const glowVisible = effectiveGlowOpacity > 0;
+    glowLayer.setMap(glowVisible ? map : null);
+    if (glowVisible) {
       glowLayer.setStyle({
         strokeColor: cfg.glowColor,
         strokeWeight: cfg.glowWeight,
-        strokeOpacity: showGlow ? cfg.glowOpacity : 0,
+        strokeOpacity: effectiveGlowOpacity,
         fillOpacity: 0,
         clickable: false,
         zIndex: 1
@@ -216,66 +193,30 @@ function addCoastlineLayer(map, maps, config, dark) {
     }
   }
 
-  function syncGlowFeaturesFromMain(geojson, token) {
-    if (disposed || token !== loadToken || cfg.glowOpacity <= 0) return;
-    clearDataLayer(glowLayer);
-    if (geojson) {
-      glowLayer.addGeoJson(geojson);
-    }
-  }
-
-  async function loadTierIntoMain(tier, url, token) {
-    try {
-      const geojson = await fetchGeoJsonCached(url);
-      if (disposed || token !== loadToken) return;
+  fetchGeoJsonCached(cfg.url)
+    .then(geojson => {
+      if (disposed) return;
       map.data.addGeoJson(geojson);
-
-      const currentZoom = map.getZoom() ?? 2;
-      lastMainWeight = null;
-      lastGlowVisible = null;
-      applyStylesForZoom(currentZoom);
-      if (currentZoom <= cfg.glowMaxZoom && cfg.glowOpacity > 0) {
-        syncGlowFeaturesFromMain(geojson, token);
+      if (cfg.glowOpacity > 0) glowLayer.addGeoJson(geojson);
+      loaded = true;
+      applyFadeForZoom(map.getZoom() ?? 2, true);
+    })
+    .catch(err => {
+      if (!disposed) {
+        console.warn(`[coastlines] Failed to load 50m coastlines from "${cfg.url}":`, err);
       }
-    } catch (err) {
-      if (!disposed && token === loadToken) {
-        console.warn(`[coastlines] Failed to load "${tier}" tier from "${url}":`, err);
-      }
-    }
-  }
+    });
 
-  function syncForCurrentView() {
-    if (disposed) return;
-    const zoom = map.getZoom() ?? 2;
-    const desiredTier = getTierForZoom(zoom, cfg.midZoomThreshold, cfg.highZoomThreshold);
-    const targetUrl = cfg.urls[desiredTier];
-
-    if (desiredTier !== activeTier) {
-      activeTier = desiredTier;
-      lastMainWeight = null;
-      lastGlowVisible = null;
-      const token = ++loadToken;
-      clearDataLayer(map.data);
-      clearDataLayer(glowLayer);
-      applyStylesForZoom(zoom);
-      loadTierIntoMain(desiredTier, targetUrl, token);
-    } else {
-      applyStylesForZoom(zoom);
-    }
-  }
-
-  const initialTier = getTierForZoom(map.getZoom() ?? 2, cfg.midZoomThreshold, cfg.highZoomThreshold);
-  const stopPreload = preloadCoastlineTiers(cfg.urls, initialTier);
-
-  syncForCurrentView();
-  const zoomListener = map.addListener('zoom_changed', syncForCurrentView);
+  const zoomListener = map.addListener('zoom_changed', () => {
+    applyFadeForZoom(map.getZoom() ?? 2);
+  });
 
   return () => {
     disposed = true;
-    loadToken++;
-    stopPreload();
     maps.event.removeListener(zoomListener);
     glowLayer.setMap(null);
+    map.data.setMap(null);
+    clearDataLayer(glowLayer);
     clearDataLayer(map.data);
   };
 }
@@ -286,90 +227,68 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
 
   const hexStroke = toHexColor(cfg.strokeColor, dark ? '#00ffcc' : '#0088cc');
   const hexOuter = toHexColor(cfg.glowColor, hexStroke);
-  const BATCH_SIZE = 180;
+  const BATCH_SIZE = 200;
 
-  let activeTier = null;
   let polylines = [];
-  let loadToken = 0;
   let disposed = false;
   let rafId = null;
-  let lastStyleKey = null;
+  let lastFactorBucket = null;
 
-  function cancelPendingBatch() {
-    if (rafId !== null) {
-      cancelAnimationFrame(rafId);
-      rafId = null;
-    }
-  }
-
-  function clearPolylines() {
-    cancelPendingBatch();
-    for (const pl of polylines) pl.remove();
-    polylines = [];
-    lastStyleKey = null;
-  }
-
-  function styleForRange(range) {
-    const widthByTier = {
-      low: Math.max(2, cfg.baseStrokeWeight * 1.5),
-      mid: Math.max(1.5, cfg.baseStrokeWeight * 1.2),
-      high: Math.max(1.2, cfg.baseStrokeWeight)
-    };
-    const strokeWidth = widthByTier[activeTier] ?? cfg.baseStrokeWeight;
-    const showOuter = cfg.glowOpacity > 0 && range <= cfg.glowMaxRange;
-
-    return {
-      strokeColor: hexStroke,
-      strokeWidth,
-      outerColor: showOuter ? hexOuter : hexStroke,
-      outerWidth: showOuter ? 0.35 : 0
-    };
-  }
-
-  function applyStylesToCurrentRange(force = false) {
+  function applyFadeForRange(range, force = false) {
     if (disposed) return;
-    const range = globe.range ?? 20000000;
-    const style = styleForRange(range);
-    const key = `${style.strokeColor}|${style.strokeWidth}|${style.outerColor}|${style.outerWidth}`;
-    if (!force && key === lastStyleKey) return;
-    lastStyleKey = key;
+    const factor = computeFadeFactor(range, cfg.fadeStartRange, cfg.fadeEndRange, true);
+    // Quantize to 0.02 steps so smooth range changes don't churn styles every micro-tick
+    const bucket = Math.round(factor * 50) / 50;
+    if (!force && bucket === lastFactorBucket) return;
+    lastFactorBucket = bucket;
+
+    const showOuter = cfg.glowOpacity > 0 && bucket > 0.15;
+    const outerWidth = showOuter ? Number((0.35 * bucket).toFixed(3)) : 0;
 
     for (const pl of polylines) {
-      pl.strokeColor = style.strokeColor;
-      pl.strokeWidth = style.strokeWidth;
-      pl.outerColor = style.outerColor;
-      pl.outerWidth = style.outerWidth;
+      const shouldAttach = bucket > 0;
+      if (shouldAttach && !pl.isConnected) {
+        globe.append(pl);
+      } else if (!shouldAttach && pl.isConnected) {
+        pl.remove();
+        continue;
+      }
+      pl.strokeColor = hexStroke;
+      pl.strokeWidth = cfg.baseStrokeWeight;
+      pl.outerColor = showOuter ? hexOuter : hexStroke;
+      pl.outerWidth = outerWidth;
     }
   }
 
-  async function loadTierIntoGlobe(tier, url, token) {
-    try {
-      const geojson = await fetchGeoJsonCached(url);
-      if (disposed || token !== loadToken) return;
-
+  fetchGeoJsonCached(cfg.url)
+    .then(geojson => {
+      if (disposed) return;
       const paths = extractLinePaths(geojson);
+      const initialRange = globe.range ?? 20000000;
+      const initialFactor = computeFadeFactor(initialRange, cfg.fadeStartRange, cfg.fadeEndRange, true);
+      lastFactorBucket = Math.round(initialFactor * 50) / 50;
+
       let index = 0;
-
       const step = () => {
-        if (disposed || token !== loadToken) return;
+        if (disposed) return;
         rafId = null;
-
         const currentRange = globe.range ?? 20000000;
-        const style = styleForRange(currentRange);
-        lastStyleKey = `${style.strokeColor}|${style.strokeWidth}|${style.outerColor}|${style.outerWidth}`;
+        const factor = computeFadeFactor(currentRange, cfg.fadeStartRange, cfg.fadeEndRange, true);
+        const showOuter = cfg.glowOpacity > 0 && factor > 0.15;
+        const outerWidth = showOuter ? Number((0.35 * factor).toFixed(3)) : 0;
 
         const end = Math.min(index + BATCH_SIZE, paths.length);
         for (; index < end; index++) {
           const pl = new Polyline3DElement({
-            strokeColor: style.strokeColor,
-            strokeWidth: style.strokeWidth,
-            outerColor: style.outerColor,
-            outerWidth: style.outerWidth,
+            strokeColor: hexStroke,
+            strokeWidth: cfg.baseStrokeWeight,
+            outerColor: showOuter ? hexOuter : hexStroke,
+            outerWidth,
             altitudeMode: 'CLAMP_TO_GROUND',
             drawsOccludedSegments: true
           });
           pl.path = paths[index];
-          globe.append(pl);
+          if (factor > 0) globe.append(pl);
           polylines.push(pl);
         }
 
@@ -379,41 +298,22 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
       };
 
       rafId = requestAnimationFrame(step);
-    } catch (err) {
-      if (!disposed && token === loadToken) {
-        console.warn(`[coastlines:globe] Failed to load "${tier}" tier from "${url}":`, err);
+    })
+    .catch(err => {
+      if (!disposed) {
+        console.warn(`[coastlines:globe] Failed to load 50m coastlines from "${cfg.url}":`, err);
       }
-    }
-  }
+    });
 
-  function syncForCurrentRange() {
-    if (disposed) return;
-    const range = globe.range ?? 20000000;
-    const desiredTier = getTierForRange(range, cfg.midRangeThreshold, cfg.highRangeThreshold);
-    const targetUrl = cfg.urls[desiredTier];
-
-    if (desiredTier !== activeTier) {
-      activeTier = desiredTier;
-      const token = ++loadToken;
-      clearPolylines();
-      loadTierIntoGlobe(desiredTier, targetUrl, token);
-    } else {
-      applyStylesToCurrentRange();
-    }
-  }
-
-  const initialTier = getTierForRange(globe.range ?? 20000000, cfg.midRangeThreshold, cfg.highRangeThreshold);
-  const stopPreload = preloadCoastlineTiers(cfg.urls, initialTier);
-
-  syncForCurrentRange();
-  globe.addEventListener('gmp-rangechange', syncForCurrentRange);
+  const onRangeChange = () => applyFadeForRange(globe.range ?? 20000000);
+  globe.addEventListener('gmp-rangechange', onRangeChange);
 
   return () => {
     disposed = true;
-    loadToken++;
-    stopPreload();
-    globe.removeEventListener('gmp-rangechange', syncForCurrentRange);
-    clearPolylines();
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    globe.removeEventListener('gmp-rangechange', onRangeChange);
+    for (const pl of polylines) pl.remove();
+    polylines = [];
   };
 }
 
