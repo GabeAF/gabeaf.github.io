@@ -13,12 +13,17 @@ window.ATLAS_CONFIG = {
   defaultProvider: 'google',
 
   // Which view to open in: 'globe' (3D sphere) | 'map' (flat)
-  defaultView: 'globe',
+  defaultView: 'map',
 
   // Google Maps (Maps JavaScript API). Flat map and 3D globe.
   google: {
     apiKey: 'AIzaSyCv6Q_IqkANMP76jkok0JhNqsoVrikz70A',          // API key, restricted to your domain
     mapId: '',           // optional Map ID for cloud styling; blank uses Google's demo ID
-    globeMode: 'ROADMAP' // globe look: 'ROADMAP' | 'HYBRID' | 'SATELLITE'
+    globeMode: 'ROADMAP', // globe look: 'ROADMAP' | 'HYBRID' | 'SATELLITE'
+    coastlines: {
+      enabled: true,
+      midZoomThreshold: 4,
+      highZoomThreshold: 7
+    }
   }
 };
