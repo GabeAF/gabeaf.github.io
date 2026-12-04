@@ -335,35 +335,37 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
   const rgbOuter = toRgbHex(cfg.glowColor, rgbStroke);
   const globeStrokeWidth = Math.max(2.4, cfg.baseStrokeWeight * 1.8);
   const globeGlowBoost = dark ? 1.8 : 1.6;
+  const globeOuterWidth = cfg.glowOpacity > 0 ? 0.65 : 0;
   const BATCH_SIZE = 250;
 
   let polylines = [];
   let disposed = false;
-  let rafId = null;
+  let batchRafId = null;
+  let styleRafId = null;
+  let pendingRange = null;
   let batchComplete = false;
   let lastBucket = null;
   let alreadyZero = false;
 
   function computeGlobeColors(range) {
     const factor = computeFadeFactor(range, cfg.fadeStartRange, cfg.fadeEndRange, true);
-    const bucket = Math.round(factor * 20) / 20;
+    // 0.1 steps give smooth transitions while cutting style churn during rapid zooming
+    const bucket = Math.round(factor * 10) / 10;
     const strokeAlpha = bucket * cfg.strokeOpacity;
     const glowAlpha = cfg.glowOpacity > 0
       ? Math.min(0.6, bucket * cfg.glowOpacity * globeGlowBoost)
       : 0;
-    const hasGlow = glowAlpha > 0.01;
 
     return {
       bucket,
       isZero: bucket <= 0,
       strokeColor: withAlphaHex(rgbStroke, strokeAlpha),
-      outerColor: hasGlow ? withAlphaHex(rgbOuter, glowAlpha) : '#00000000',
-      // Polyline3DElement requires outerWidth in [0, 1]
-      outerWidth: hasGlow ? 0.75 : 0
+      outerColor: globeOuterWidth > 0 ? withAlphaHex(rgbOuter, glowAlpha) : '#00000000',
+      outerWidth: globeOuterWidth
     };
   }
 
-  function applyFadeForRange(range, force = false) {
+  function flushFadeForRange(range, force = false) {
     if (disposed || !batchComplete) return;
     const colors = computeGlobeColors(range);
     if (!force && colors.bucket === lastBucket) return;
@@ -375,8 +377,28 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
     for (const pl of polylines) {
       pl.strokeColor = colors.strokeColor;
       pl.outerColor = colors.outerColor;
-      pl.outerWidth = colors.outerWidth;
     }
+  }
+
+  function scheduleFadeForRange(range, force = false) {
+    if (disposed || !batchComplete) return;
+    pendingRange = range;
+    if (force) {
+      if (styleRafId !== null) {
+        cancelAnimationFrame(styleRafId);
+        styleRafId = null;
+      }
+      flushFadeForRange(range, true);
+      return;
+    }
+    if (styleRafId !== null) return;
+    styleRafId = requestAnimationFrame(() => {
+      styleRafId = null;
+      if (disposed || pendingRange === null) return;
+      const targetRange = pendingRange;
+      pendingRange = null;
+      flushFadeForRange(targetRange, false);
+    });
   }
 
   fetchGeoJsonCached(cfg.url)
@@ -387,7 +409,7 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
       let index = 0;
       const step = () => {
         if (disposed) return;
-        rafId = null;
+        batchRafId = null;
         const colors = computeGlobeColors(globe.range ?? 20000000);
 
         const end = Math.min(index + BATCH_SIZE, paths.length);
@@ -406,14 +428,14 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
         }
 
         if (index < paths.length) {
-          rafId = requestAnimationFrame(step);
+          batchRafId = requestAnimationFrame(step);
         } else {
           batchComplete = true;
-          applyFadeForRange(globe.range ?? 20000000, true);
+          scheduleFadeForRange(globe.range ?? 20000000, true);
         }
       };
 
-      rafId = requestAnimationFrame(step);
+      batchRafId = requestAnimationFrame(step);
     })
     .catch(err => {
       if (!disposed) {
@@ -421,12 +443,13 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
       }
     });
 
-  const onRangeChange = () => applyFadeForRange(globe.range ?? 20000000);
+  const onRangeChange = () => scheduleFadeForRange(globe.range ?? 20000000);
   globe.addEventListener('gmp-rangechange', onRangeChange);
 
   return () => {
     disposed = true;
-    if (rafId !== null) cancelAnimationFrame(rafId);
+    if (batchRafId !== null) cancelAnimationFrame(batchRafId);
+    if (styleRafId !== null) cancelAnimationFrame(styleRafId);
     globe.removeEventListener('gmp-rangechange', onRangeChange);
     for (const pl of polylines) pl.remove();
     polylines = [];
