@@ -31,6 +31,26 @@ function fetchGeoJsonCached(url) {
   return promise;
 }
 
+/**
+ * Loads one or several GeoJSON files and returns them as a single collection.
+ * If one file fails to load, the others are still used (and the failure is logged);
+ * only when every file fails does the layer fail.
+ */
+function fetchLineData(urls) {
+  if (urls.length === 1) return fetchGeoJsonCached(urls[0]);
+  return Promise.allSettled(urls.map(fetchGeoJsonCached)).then(results => {
+    const features = [];
+    results.forEach((r, i) => {
+      if (r.status !== 'fulfilled') { console.warn(`Could not load "${urls[i]}":`, r.reason); return; }
+      const g = r.value;
+      if (g?.type === 'FeatureCollection' && Array.isArray(g.features)) features.push(...g.features);
+      else if (g?.type === 'Feature') features.push(g);
+    });
+    if (!features.length && results.every(r => r.status !== 'fulfilled')) throw new Error('none of the files could be loaded');
+    return { type: 'FeatureCollection', features };
+  });
+}
+
 function loadGoogle(key) {
   if (window.google?.maps?.importLibrary) return Promise.resolve(window.google.maps);
   if (googlePromise) return googlePromise;
@@ -113,10 +133,15 @@ const dataUrl = file => new URL(`./data/${file}`, import.meta.url).href;
  * `strokeScale` / `glowScale` multiply the inherited line and glow widths.
  */
 const LINE_LAYERS = [
-  { key: 'subdivisions', file: 'ne_50m_admin_1_states_provinces_lines.json', dotted: true,  strokeScale: 0.5, glowScale: 0.5, z: 10 },
-  { key: 'borders',      file: 'ne_50m_admin_0_boundary_lines_land.json',    dotted: false, strokeScale: 1,   glowScale: 1,   z: 20 },
-  { key: 'coastlines',   file: 'ne_50m_coastline.geojson',                   dotted: false, strokeScale: 1,   glowScale: 1,   z: 30 }
+  // Subdivisions come from two files that cover different countries, drawn together as one layer.
+  { key: 'subdivisions', files: ['ne_50m_admin_1_states_provinces_lines.json', 'ne_10m_admin_1_states_provinces_lines.json'],
+    dotted: true, strokeScale: 0.5, glowScale: 0.5, z: 10 },
+  { key: 'borders',      files: ['ne_50m_admin_0_boundary_lines_land.json'], dotted: false, strokeScale: 1, glowScale: 1, z: 20 },
+  { key: 'coastlines',   files: ['ne_50m_coastline.geojson'],               dotted: false, strokeScale: 1, glowScale: 1, z: 30 }
 ];
+
+// A layer's `url` setting in config.js may be one address or a list of them.
+const toUrlList = value => (value == null ? null : [].concat(value).filter(Boolean));
 
 function getLineLayerConfig(config, dark, layer) {
   const g = config.google || {};
@@ -137,7 +162,7 @@ function getLineLayerConfig(config, dark, layer) {
     key: layer.key,
     z: layer.z,
     enabled: own.enabled !== false,
-    url: own.url || own.midZoomUrl || own.urls?.mid || dataUrl(layer.file),
+    urls: toUrlList(own.url || own.midZoomUrl || own.urls?.mid) ?? layer.files.map(dataUrl),
     fadeStartZoom: c.fadeStartZoom ?? 7.8,
     fadeEndZoom: c.fadeEndZoom ?? 10.8,
     fadeStartRange: c.fadeStartRange ?? 600000,
@@ -390,6 +415,8 @@ function createSolidFlatOverlay(map, maps, cfg) {
  */
 function createDottedFlatOverlay(map, maps, cfg) {
   const items = [];                 // { glow, core } per line
+  let applied = null;               // latest style, so lines created in later batches match
+  let rafId = null;
   let loaded = false;
   let disposed = false;
   let lastOpacityKey = null;
@@ -413,28 +440,45 @@ function createDottedFlatOverlay(map, maps, cfg) {
     const coreIcons = dots(cfg.strokeColor, strokeOpacity, cfg.baseStrokeWeight, cfg.dotLength);
     const glowIcons = dots(cfg.glowColor, glowOpacity, cfg.glowWeight,
       cfg.dotLength + Math.max(0, cfg.glowWeight - cfg.baseStrokeWeight));
+    applied = { visible, coreIcons, glowIcons };
     for (const it of items) {
       it.core.setOptions({ visible, icons: coreIcons });
       it.glow?.setOptions({ visible, icons: glowIcons });
     }
   }
 
+  // Lines are created a batch per frame so a large file doesn't freeze the page.
   function load(geojson) {
     if (disposed || loaded) return;
+    loaded = true;
+    const paths = extractLinePaths(geojson);
     const make = (path, zIndex) => new maps.Polyline({
       path, map, strokeOpacity: 0, clickable: false, geodesic: false, visible: false, zIndex
     });
-    for (const path of extractLinePaths(geojson)) {
-      items.push({
-        glow: cfg.glowOpacity > 0 ? make(path, cfg.z) : null,
-        core: make(path, cfg.z + 5)
-      });
-    }
-    loaded = true;
+    let i = 0;
+    const step = () => {
+      rafId = null;
+      if (disposed) return;
+      const end = Math.min(i + 150, paths.length);
+      for (; i < end; i++) {
+        const it = {
+          glow: cfg.glowOpacity > 0 ? make(paths[i], cfg.z) : null,
+          core: make(paths[i], cfg.z + 5)
+        };
+        if (applied) {                       // match the current zoom and fade
+          it.core.setOptions({ visible: applied.visible, icons: applied.coreIcons });
+          it.glow?.setOptions({ visible: applied.visible, icons: applied.glowIcons });
+        }
+        items.push(it);
+      }
+      if (i < paths.length) rafId = requestAnimationFrame(step);
+    };
+    step();
   }
 
   function destroy() {
     disposed = true;
+    if (rafId !== null) cancelAnimationFrame(rafId);
     for (const it of items) {
       it.glow?.setMap(null);
       it.core.setMap(null);
@@ -457,14 +501,14 @@ function addFlatLineLayer(map, maps, cfg) {
     return computeFadeFactor(zoom, cfg.fadeStartZoom, cfg.fadeEndZoom, false, cfg.opacitySteps);
   };
 
-  fetchGeoJsonCached(cfg.url)
+  fetchLineData(cfg.urls)
     .then(geojson => {
       if (disposed) return;
       overlay.load(geojson);
       overlay.setOpacity(factorForZoom(), true);
     })
     .catch(err => {
-      if (!disposed) console.warn(`[${cfg.key}] Failed to load lines from "${cfg.url}":`, err);
+      if (!disposed) console.warn(`[${cfg.key}] Failed to load lines from "${cfg.urls.join('", "')}":`, err);
     });
 
   const zoomListener = map.addListener('zoom_changed', () => {
@@ -779,7 +823,7 @@ function addGlobeLineLayer(globe, Polyline3DElement, cfg, dark) {
     });
   }
 
-  fetchGeoJsonCached(cfg.url)
+  fetchLineData(cfg.urls)
     .then(geojson => {
       if (disposed) return;
       chunks = chunkPaths(extractLinePaths(geojson), cfg.globeChunkPoints);
@@ -811,7 +855,7 @@ function addGlobeLineLayer(globe, Polyline3DElement, cfg, dark) {
       batchRafId = requestAnimationFrame(step);
     })
     .catch(err => {
-      if (!disposed) console.warn(`[${cfg.key}:globe] Failed to load lines from "${cfg.url}":`, err);
+      if (!disposed) console.warn(`[${cfg.key}:globe] Failed to load lines from "${cfg.urls.join('", "')}":`, err);
     });
 
   const onCameraChange = () => scheduleUpdate();
