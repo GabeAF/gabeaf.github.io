@@ -121,6 +121,11 @@ function getCoastlineConfig(config, dark) {
     fadeStartRange: coastlineCfg.fadeStartRange ?? 600000,
     fadeEndRange: coastlineCfg.fadeEndRange ?? 140000,
     opacitySteps: coastlineCfg.opacitySteps ?? 4,
+    // Globe performance options (all optional, see config.js)
+    globeCulling: coastlineCfg.globeCulling !== false,
+    globeChunkPoints: coastlineCfg.globeChunkPoints ?? 400,
+    globeCullAboveRange: coastlineCfg.globeCullAboveRange ?? 4000000,
+    globeAltitudeMode: coastlineCfg.globeAltitudeMode ?? 'CLAMP_TO_GROUND',
     strokeColor,
     baseStrokeWeight,
     strokeOpacity,
@@ -366,6 +371,43 @@ function addCoastlineLayer(map, maps, config, dark) {
   };
 }
 
+/* ---- Globe coastlines: only keep what is near the camera on the globe ---- */
+
+const EARTH_KM = 6371;
+
+function haversineKm(lat1, lng1, lat2, lng2) {
+  const rad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * rad;
+  const dLng = (lng2 - lng1) * rad;
+  const a = Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * EARTH_KM * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+/**
+ * Splits long coastlines into pieces of at most `maxPoints` points and records
+ * where each piece is (centre + radius). A single line such as Eurasia would
+ * otherwise be all-or-nothing; as pieces, the parts that are off-screen can be
+ * left out of the scene.
+ */
+function chunkPaths(paths, maxPoints) {
+  const chunks = [];
+  const add = pts => {
+    const c = centerOf(pts);
+    let radiusKm = 0;
+    for (const p of pts) radiusKm = Math.max(radiusKm, haversineKm(c.lat, c.lng, p.lat, p.lng));
+    chunks.push({ path: pts, lat: c.lat, lng: c.lng, radiusKm, el: null, attached: false });
+  };
+  const size = Math.max(10, Math.round(maxPoints));
+  for (const path of paths) {
+    if (path.length <= size) { add(path); continue; }
+    for (let i = 0; i < path.length - 1; i += size - 1) {   // pieces share their end point
+      add(path.slice(i, Math.min(path.length, i + size)));
+    }
+  }
+  return chunks;
+}
+
 function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
   const cfg = getCoastlineConfig(config, dark);
   if (!cfg.enabled || !Polyline3DElement) return () => {};
@@ -375,16 +417,16 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
   const globeStrokeWidth = Math.max(2.4, cfg.baseStrokeWeight * 1.8);
   const globeGlowBoost = dark ? 1.8 : 1.6;
   const globeOuterWidth = cfg.glowOpacity > 0 ? 0.65 : 0;
-  const BATCH_SIZE = 250;
+  const BATCH_SIZE = 250;            // pieces handled per frame while loading
+  const MAX_ATTACH_PER_UPDATE = 150; // pieces added per frame when many return at once
 
-  let polylines = [];
+  let chunks = [];
   let disposed = false;
   let batchRafId = null;
-  let styleRafId = null;
-  let pendingRange = null;
+  let updateRafId = null;
+  let pollId = null;
   let batchComplete = false;
   let lastStep = null;
-  let attached = true;   // are the lines currently on the globe?
 
   function computeGlobeColors(range) {
     const step = computeFadeFactor(range, cfg.fadeStartRange, cfg.fadeEndRange, true, cfg.opacitySteps);
@@ -401,90 +443,120 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
     };
   }
 
-  function flushFadeForRange(range, force = false) {
+  function readCamera() {
+    const c = globe.center;
+    return { range: globe.range ?? 20000000, lat: c?.lat ?? 0, lng: c?.lng ?? 0 };
+  }
+
+  // How far from the camera's centre point (in km along the surface) we still
+  // keep coastlines. Generous on purpose so nothing pops in at the screen edge
+  // when the camera is tilted; never more than the distance to the horizon.
+  function viewRadiusKm(rangeM) {
+    const rangeKm = rangeM / 1000;
+    const horizonKm = EARTH_KM * Math.acos(EARTH_KM / (EARTH_KM + rangeKm));
+    return Math.min(horizonKm, rangeKm * 2.5 + 300);
+  }
+
+  function cullingFor(cam) {
+    const on = cfg.globeCulling && cam.range < cfg.globeCullAboveRange;
+    return { on, radius: on ? viewRadiusKm(cam.range) : Infinity };
+  }
+
+  // A piece that is already on the globe is kept until it is clearly out of
+  // view (25% further out), so panning back and forth doesn't flicker pieces.
+  function wants(chunk, cam, cull) {
+    if (!cull.on) return true;
+    const gap = haversineKm(cam.lat, cam.lng, chunk.lat, chunk.lng) - chunk.radiusKm;
+    return gap <= (chunk.attached ? cull.radius * 1.25 : cull.radius);
+  }
+
+  function attach(chunk, colors) {
+    if (!chunk.el) {                       // elements are created only when first needed
+      chunk.el = new Polyline3DElement({
+        strokeColor: colors.strokeColor,
+        strokeWidth: globeStrokeWidth,
+        outerColor: colors.outerColor,
+        outerWidth: colors.outerWidth,
+        altitudeMode: cfg.globeAltitudeMode,
+        drawsOccludedSegments: false
+      });
+      chunk.el.path = chunk.path;
+    } else {
+      chunk.el.strokeColor = colors.strokeColor;
+      chunk.el.outerColor = colors.outerColor;
+    }
+    chunk.attached = true;
+    globe.append(chunk.el);
+  }
+
+  function detach(chunk) {
+    if (!chunk.attached) return;
+    chunk.attached = false;
+    chunk.el.remove();
+  }
+
+  function update(force = false) {
     if (disposed || !batchComplete) return;
-    const colors = computeGlobeColors(range);
-    if (!force && colors.step === lastStep) return;
+    const cam = readCamera();
+    const colors = computeGlobeColors(cam.range);
+    const restyle = force || colors.step !== lastStep;
     lastStep = colors.step;
 
-    // Fully faded out: take the lines off the globe so the renderer has
-    // nothing to process. They are put back when the camera moves out again.
+    // Fully faded out: take every line off the globe.
     if (colors.step === 0) {
-      detachAll();
+      for (const c of chunks) detach(c);
       return;
     }
-    attachAll();
 
-    for (const pl of polylines) {
-      pl.strokeColor = colors.strokeColor;
-      pl.outerColor = colors.outerColor;
-    }
-  }
-
-  function detachAll() {
-    if (!attached) return;
-    attached = false;
-    for (const pl of polylines) pl.remove();
-  }
-
-  function attachAll() {
-    if (attached) return;
-    attached = true;
-    globe.append(...polylines);
-  }
-
-  function scheduleFadeForRange(range, force = false) {
-    if (disposed || !batchComplete) return;
-    pendingRange = range;
-    if (force) {
-      if (styleRafId !== null) {
-        cancelAnimationFrame(styleRafId);
-        styleRafId = null;
+    const cull = cullingFor(cam);
+    let added = 0;
+    let deferred = false;
+    for (const c of chunks) {
+      const want = wants(c, cam, cull);
+      if (want && !c.attached) {
+        if (added < MAX_ATTACH_PER_UPDATE) { attach(c, colors); added++; }
+        else deferred = true;
+      } else if (!want && c.attached) {
+        detach(c);
+      } else if (want && restyle) {          // only pieces on the globe get restyled
+        c.el.strokeColor = colors.strokeColor;
+        c.el.outerColor = colors.outerColor;
       }
-      flushFadeForRange(range, true);
-      return;
     }
-    if (styleRafId !== null) return;
-    styleRafId = requestAnimationFrame(() => {
-      styleRafId = null;
-      if (disposed || pendingRange === null) return;
-      const targetRange = pendingRange;
-      pendingRange = null;
-      flushFadeForRange(targetRange, false);
+    if (deferred) scheduleUpdate();
+  }
+
+  function scheduleUpdate() {
+    if (disposed || !batchComplete || updateRafId !== null) return;
+    updateRafId = requestAnimationFrame(() => {
+      updateRafId = null;
+      update(false);
     });
   }
 
   fetchGeoJsonCached(cfg.url)
     .then(geojson => {
       if (disposed) return;
-      const paths = extractLinePaths(geojson);
+      chunks = chunkPaths(extractLinePaths(geojson), cfg.globeChunkPoints);
 
       let index = 0;
       const step = () => {
         if (disposed) return;
         batchRafId = null;
-        const colors = computeGlobeColors(globe.range ?? 20000000);
+        const cam = readCamera();
+        const colors = computeGlobeColors(cam.range);
+        const cull = cullingFor(cam);
 
-        const end = Math.min(index + BATCH_SIZE, paths.length);
+        const end = Math.min(index + BATCH_SIZE, chunks.length);
         for (; index < end; index++) {
-          const pl = new Polyline3DElement({
-            strokeColor: colors.strokeColor,
-            strokeWidth: globeStrokeWidth,
-            outerColor: colors.outerColor,
-            outerWidth: colors.outerWidth,
-            altitudeMode: 'CLAMP_TO_GROUND',
-            drawsOccludedSegments: false
-          });
-          pl.path = paths[index];
-          globe.append(pl);
-          polylines.push(pl);
+          if (colors.step > 0 && wants(chunks[index], cam, cull)) attach(chunks[index], colors);
         }
 
-        if (index < paths.length) {
+        if (index < chunks.length) {
           batchRafId = requestAnimationFrame(step);
         } else {
           batchComplete = true;
-          scheduleFadeForRange(globe.range ?? 20000000, true);
+          update(true);                      // catch up with any camera movement during loading
         }
       };
 
@@ -492,20 +564,24 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
     })
     .catch(err => {
       if (!disposed) {
-        console.warn(`[coastlines:globe] Failed to load 50m coastlines from "${cfg.url}":`, err);
+        console.warn(`[coastlines:globe] Failed to load coastlines from "${cfg.url}":`, err);
       }
     });
 
-  const onRangeChange = () => scheduleFadeForRange(globe.range ?? 20000000);
-  globe.addEventListener('gmp-rangechange', onRangeChange);
+  const onCameraChange = () => scheduleUpdate();
+  const cameraEvents = ['gmp-rangechange', 'gmp-centerchange', 'gmp-animationend'];
+  for (const name of cameraEvents) globe.addEventListener(name, onCameraChange);
+  // Safety net in case a camera event isn't delivered (cheap: it only compares and exits).
+  pollId = setInterval(scheduleUpdate, 300);
 
   return () => {
     disposed = true;
     if (batchRafId !== null) cancelAnimationFrame(batchRafId);
-    if (styleRafId !== null) cancelAnimationFrame(styleRafId);
-    globe.removeEventListener('gmp-rangechange', onRangeChange);
-    for (const pl of polylines) pl.remove();
-    polylines = [];
+    if (updateRafId !== null) cancelAnimationFrame(updateRafId);
+    clearInterval(pollId);
+    for (const name of cameraEvents) globe.removeEventListener(name, onCameraChange);
+    for (const c of chunks) if (c.el) c.el.remove();
+    chunks = [];
   };
 }
 
