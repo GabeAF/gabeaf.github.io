@@ -20,13 +20,18 @@ window.ATLAS_CONFIG = {
     apiKey: 'AIzaSyCv6Q_IqkANMP76jkok0JhNqsoVrikz70A',          // API key, restricted to your domain
     mapId: '',           // optional Map ID for cloud styling; blank uses Google's demo ID
     globeMode: 'ROADMAP', // globe look: 'ROADMAP' | 'HYBRID' | 'SATELLITE'
+
+    // Line settings below are shared by coastlines, borders and subdivisions.
+    // Borders and subdivisions can override any of them in their own block,
+    // e.g.  subdivisions: { strokeScale: 0.75 }  (see README / chat notes).
     coastlines: {
       enabled: true,
       fadeStartZoom: 7.8,
       fadeEndZoom: 10.8,
       fadeStartRange: 600000,
       fadeEndRange: 140000,
-      opacitySteps: 8
+      opacitySteps: 8,
+      globeMinPieceSize: 3   // globe: skip pieces smaller than this many screen pixels (was 2; higher = lighter)
     }
   }
 };
