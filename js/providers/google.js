@@ -5,8 +5,6 @@ import { centerOf } from '../util.js';
 let googlePromise = null;
 let reportError = () => {};
 
-// Resolved relative to index.html for files stored in /js/providers/data/
-const DEFAULT_50M_URL = './js/providers/data/ne_50m_coastline.geojson';
 
 // Shared session cache for fetched & parsed GeoJSON objects by URL
 const geojsonCache = new globalThis.Map();
@@ -104,42 +102,76 @@ function computeFadeFactor(current, startThreshold, endThreshold, lowerIsCloser,
   return quantizeToSteps(raw, stepCount);
 }
 
-function getCoastlineConfig(config, dark) {
-  const coastlineCfg = config.google?.coastlines || {};
-  const strokeColor = coastlineCfg.strokeColor || (dark ? '#00ffcc' : '#0088cc');
-  const baseStrokeWeight = coastlineCfg.strokeWeight ?? 1.5;
-  const strokeOpacity = coastlineCfg.strokeOpacity ?? 0.95;
-  const glowColor = coastlineCfg.glowColor || strokeColor;
-  const glowWeight = coastlineCfg.glowWeight ?? baseStrokeWeight * 3.6;
-  const glowOpacity = coastlineCfg.glowOpacity ?? (dark ? 0.22 : 0.14);
+// Data files live next to this script, in ./data/. The address is worked out from
+// the script's own location, so it works wherever the site is hosted.
+const dataUrl = file => new URL(`./data/${file}`, import.meta.url).href;
+
+/**
+ * The line layers, drawn bottom to top. Each is configured under `google.<key>`
+ * in config.js and inherits everything from `google.coastlines`, so changing the
+ * coastline colour or fade changes the others too unless a layer overrides it.
+ * `strokeScale` / `glowScale` multiply the inherited line and glow widths.
+ */
+const LINE_LAYERS = [
+  { key: 'subdivisions', file: 'ne_50m_admin_1_states_provinces_lines.json', dotted: true,  strokeScale: 0.5, glowScale: 0.5, z: 10 },
+  { key: 'borders',      file: 'ne_50m_admin_0_boundary_lines_land.json',    dotted: false, strokeScale: 1,   glowScale: 1,   z: 20 },
+  { key: 'coastlines',   file: 'ne_50m_coastline.geojson',                   dotted: false, strokeScale: 1,   glowScale: 1,   z: 30 }
+];
+
+function getLineLayerConfig(config, dark, layer) {
+  const g = config.google || {};
+  // Settings shared by every layer (the coastline block), minus the ones that are per layer.
+  const shared = { ...(g.coastlines || {}) };
+  for (const k of ['url', 'midZoomUrl', 'urls', 'enabled', 'dotted', 'minZoom', 'globeMaxRange']) delete shared[k];
+  const own = g[layer.key] || {};
+  const c = { ...shared, ...own };
+
+  const strokeColor = c.strokeColor || (dark ? '#00ffcc' : '#0088cc');
+  const sharedStroke = shared.strokeWeight ?? 1.5;
+  const sharedGlow = shared.glowWeight ?? sharedStroke * 3.6;
+  // An explicit weight on the layer wins; otherwise it is the coastline weight times the layer's scale.
+  const baseStrokeWeight = own.strokeWeight ?? sharedStroke * (own.strokeScale ?? layer.strokeScale);
+  const glowWeight = own.glowWeight ?? sharedGlow * (own.glowScale ?? layer.glowScale);
 
   return {
-    enabled: coastlineCfg.enabled !== false,
-    url: coastlineCfg.url || coastlineCfg.midZoomUrl || coastlineCfg.urls?.mid || DEFAULT_50M_URL,
-    fadeStartZoom: coastlineCfg.fadeStartZoom ?? 7.8,
-    fadeEndZoom: coastlineCfg.fadeEndZoom ?? 10.8,
-    fadeStartRange: coastlineCfg.fadeStartRange ?? 600000,
-    fadeEndRange: coastlineCfg.fadeEndRange ?? 140000,
-    opacitySteps: coastlineCfg.opacitySteps ?? 4,
-    // Globe performance options (all optional, see config.js)
-    globeCulling: coastlineCfg.globeCulling !== false,
-    globeChunkPoints: coastlineCfg.globeChunkPoints ?? 400,
-    globeCullAboveRange: coastlineCfg.globeCullAboveRange ?? 4000000,
-    globeAltitudeMode: coastlineCfg.globeAltitudeMode ?? 'CLAMP_TO_GROUND',
-    // Globe line widths are in device pixels, flat-map widths in screen pixels, so
-    // by default widths are multiplied by the display's pixel ratio (2 on Retina)
-    // to make both views match. Set a number (e.g. 1) to override.
-    globeWidthScale: typeof coastlineCfg.globeWidthScale === 'number'
-      ? coastlineCfg.globeWidthScale
-      : (globalThis.devicePixelRatio || 1),
+    key: layer.key,
+    z: layer.z,
+    enabled: own.enabled !== false,
+    url: own.url || own.midZoomUrl || own.urls?.mid || dataUrl(layer.file),
+    fadeStartZoom: c.fadeStartZoom ?? 7.8,
+    fadeEndZoom: c.fadeEndZoom ?? 10.8,
+    fadeStartRange: c.fadeStartRange ?? 600000,
+    fadeEndRange: c.fadeEndRange ?? 140000,
+    opacitySteps: c.opacitySteps ?? 4,
+    minZoom: c.minZoom ?? null,                 // flat map: hide the layer when zoomed out past this
+    globeMaxRange: c.globeMaxRange ?? null,     // globe: hide the layer when further away than this (metres)
+
+    // Dotted lines
+    dotted: own.dotted ?? layer.dotted,
+    dotSpacing: c.dotSpacing ?? 6,              // screen pixels from one dot to the next
+    dotLength: c.dotLength ?? 2,                // screen pixels along the line
+    globeDotsMaxRange: c.globeDotsMaxRange ?? 800000,   // globe: real dots closer than this (m), faint solid line beyond
+    globeMaxDashes: c.globeMaxDashes ?? 1500,   // globe: cap on dash elements per layer
+    globeDashGlow: c.globeDashGlow ?? false,    // globe: also draw a glow under each dash (doubles the elements)
+
+    // Globe performance options
+    globeCulling: c.globeCulling !== false,
+    globeChunkPoints: c.globeChunkPoints ?? 400,
+    globeCullAboveRange: c.globeCullAboveRange ?? 4000000,
+    globeAltitudeMode: c.globeAltitudeMode ?? 'CLAMP_TO_GROUND',
+    // Globe line widths are in device pixels, flat-map widths in screen pixels, so by
+    // default widths are multiplied by the display's pixel ratio (2 on Retina) to make
+    // both views match. Set a number (e.g. 1) to override.
+    globeWidthScale: typeof c.globeWidthScale === 'number' ? c.globeWidthScale : (globalThis.devicePixelRatio || 1),
     // 1 = same glow strength as the flat map; raise it to make the globe glow stronger.
-    globeGlowBoost: coastlineCfg.globeGlowBoost ?? 1,
+    globeGlowBoost: c.globeGlowBoost ?? 1,
+
     strokeColor,
     baseStrokeWeight,
-    strokeOpacity,
-    glowColor,
+    strokeOpacity: c.strokeOpacity ?? 0.95,
+    glowColor: c.glowColor || strokeColor,
     glowWeight,
-    glowOpacity
+    glowOpacity: c.glowOpacity ?? (dark ? 0.22 : 0.14)
   };
 }
 
@@ -277,12 +309,11 @@ function extractLinePaths(geojson) {
   return mergeConnectedPaths(paths);
 }
 
-/**
- * Groups the main coastline layer and glow layer into a single overlay object
- * so opacity changes update the overlay together without reloading GeoJSON.
- */
-function createCoastlineOverlay(map, maps, cfg) {
-  const mainLayer = map.data;
+/* ---------- Flat map: line layers ---------- */
+
+/** A solid line with a wide faint copy underneath (the glow), as two Data layers. */
+function createSolidFlatOverlay(map, maps, cfg) {
+  const mainLayer = new maps.Data({ map });
   const glowLayer = cfg.glowOpacity > 0 ? new maps.Data({ map }) : null;
   let loaded = false;
   let disposed = false;
@@ -305,7 +336,7 @@ function createCoastlineOverlay(map, maps, cfg) {
       clickable: false,
       // Once fully faded out, stop drawing instead of drawing at 0% opacity.
       visible: clamped > 0,
-      zIndex: 2
+      zIndex: cfg.z + 5
     });
 
     if (glowLayer) {
@@ -316,7 +347,7 @@ function createCoastlineOverlay(map, maps, cfg) {
         fillOpacity: 0,
         clickable: false,
         visible: clamped > 0,
-        zIndex: 1
+        zIndex: cfg.z
       });
     }
   }
@@ -334,43 +365,101 @@ function createCoastlineOverlay(map, maps, cfg) {
       glowLayer.setMap(null);
       clearDataLayer(glowLayer);
     }
+    mainLayer.setMap(null);
     clearDataLayer(mainLayer);
   }
 
   return { load, setOpacity, destroy };
 }
 
-function addCoastlineLayer(map, maps, config, dark) {
-  const cfg = getCoastlineConfig(config, dark);
-  if (!cfg.enabled) return () => {};
+/**
+ * A dotted line. Data layers can't be dashed, so each line is a Polyline that is
+ * itself invisible and carries a repeating row of small marks ("icons") instead.
+ * The marks are measured in screen pixels, so the dots stay the same size at
+ * every zoom. A second, wider and fainter row underneath is the glow.
+ */
+function createDottedFlatOverlay(map, maps, cfg) {
+  const items = [];                 // { glow, core } per line
+  let loaded = false;
+  let disposed = false;
+  let lastOpacityKey = null;
 
-  const overlay = createCoastlineOverlay(map, maps, cfg);
+  const dots = (color, opacity, weight, length) => [{
+    icon: { path: 'M 0,-0.5 0,0.5', strokeColor: color, strokeOpacity: opacity, strokeWeight: weight, scale: length },
+    offset: '0',
+    repeat: `${cfg.dotSpacing}px`
+  }];
+
+  function setOpacity(factor, force = false) {
+    if (disposed || !loaded) return;
+    const clamped = clamp01(factor);
+    const strokeOpacity = Number((cfg.strokeOpacity * clamped).toFixed(3));
+    const glowOpacity = Number((cfg.glowOpacity * clamped).toFixed(3));
+    const key = `${strokeOpacity}|${glowOpacity}`;
+    if (!force && key === lastOpacityKey) return;
+    lastOpacityKey = key;
+
+    const visible = clamped > 0;
+    const coreIcons = dots(cfg.strokeColor, strokeOpacity, cfg.baseStrokeWeight, cfg.dotLength);
+    const glowIcons = dots(cfg.glowColor, glowOpacity, cfg.glowWeight,
+      cfg.dotLength + Math.max(0, cfg.glowWeight - cfg.baseStrokeWeight));
+    for (const it of items) {
+      it.core.setOptions({ visible, icons: coreIcons });
+      it.glow?.setOptions({ visible, icons: glowIcons });
+    }
+  }
+
+  function load(geojson) {
+    if (disposed || loaded) return;
+    const make = (path, zIndex) => new maps.Polyline({
+      path, map, strokeOpacity: 0, clickable: false, geodesic: false, visible: false, zIndex
+    });
+    for (const path of extractLinePaths(geojson)) {
+      items.push({
+        glow: cfg.glowOpacity > 0 ? make(path, cfg.z) : null,
+        core: make(path, cfg.z + 5)
+      });
+    }
+    loaded = true;
+  }
+
+  function destroy() {
+    disposed = true;
+    for (const it of items) {
+      it.glow?.setMap(null);
+      it.core.setMap(null);
+    }
+    items.length = 0;
+  }
+
+  return { load, setOpacity, destroy };
+}
+
+function addFlatLineLayer(map, maps, cfg) {
+  const overlay = cfg.dotted
+    ? createDottedFlatOverlay(map, maps, cfg)
+    : createSolidFlatOverlay(map, maps, cfg);
   let disposed = false;
 
-  function syncForZoom() {
-    if (disposed) return;
+  const factorForZoom = () => {
     const zoom = map.getZoom() ?? 2;
-    const factor = computeFadeFactor(zoom, cfg.fadeStartZoom, cfg.fadeEndZoom, false, cfg.opacitySteps);
-    overlay.setOpacity(factor);
-  }
+    if (cfg.minZoom != null && zoom < cfg.minZoom) return 0;
+    return computeFadeFactor(zoom, cfg.fadeStartZoom, cfg.fadeEndZoom, false, cfg.opacitySteps);
+  };
 
   fetchGeoJsonCached(cfg.url)
     .then(geojson => {
       if (disposed) return;
       overlay.load(geojson);
-      const zoom = map.getZoom() ?? 2;
-      overlay.setOpacity(
-        computeFadeFactor(zoom, cfg.fadeStartZoom, cfg.fadeEndZoom, false, cfg.opacitySteps),
-        true
-      );
+      overlay.setOpacity(factorForZoom(), true);
     })
     .catch(err => {
-      if (!disposed) {
-        console.warn(`[coastlines] Failed to load 50m coastlines from "${cfg.url}":`, err);
-      }
+      if (!disposed) console.warn(`[${cfg.key}] Failed to load lines from "${cfg.url}":`, err);
     });
 
-  const zoomListener = map.addListener('zoom_changed', syncForZoom);
+  const zoomListener = map.addListener('zoom_changed', () => {
+    if (!disposed) overlay.setOpacity(factorForZoom());
+  });
 
   return () => {
     disposed = true;
@@ -379,9 +468,19 @@ function addCoastlineLayer(map, maps, config, dark) {
   };
 }
 
-/* ---- Globe coastlines: only keep what is near the camera on the globe ---- */
+function addFlatLineLayers(map, maps, config, dark) {
+  const cleanups = [];
+  for (const layer of LINE_LAYERS) {
+    const cfg = getLineLayerConfig(config, dark, layer);
+    if (cfg.enabled) cleanups.push(addFlatLineLayer(map, maps, cfg));
+  }
+  return () => cleanups.forEach(fn => fn());
+}
+
+/* ---------- Globe: line layers ---------- */
 
 const EARTH_KM = 6371;
+const HALF_FOV_TAN = Math.tan((35 / 2) * Math.PI / 180);   // Google's 3D camera is about 35° tall
 
 function haversineKm(lat1, lng1, lat2, lng2) {
   const rad = Math.PI / 180;
@@ -393,10 +492,9 @@ function haversineKm(lat1, lng1, lat2, lng2) {
 }
 
 /**
- * Splits long coastlines into pieces of at most `maxPoints` points and records
- * where each piece is (centre + radius). A single line such as Eurasia would
- * otherwise be all-or-nothing; as pieces, the parts that are off-screen can be
- * left out of the scene.
+ * Splits long lines into pieces of at most `maxPoints` points and records where
+ * each piece is (centre + radius), so pieces that are off-screen can be left out
+ * of the scene.
  */
 function chunkPaths(paths, maxPoints) {
   const chunks = [];
@@ -404,7 +502,10 @@ function chunkPaths(paths, maxPoints) {
     const c = centerOf(pts);
     let radiusKm = 0;
     for (const p of pts) radiusKm = Math.max(radiusKm, haversineKm(c.lat, c.lng, p.lat, p.lng));
-    chunks.push({ path: pts, lat: c.lat, lng: c.lng, radiusKm, el: null, attached: false });
+    chunks.push({
+      path: pts, lat: c.lat, lng: c.lng, radiusKm,
+      parts: null, sig: null, attached: false, capped: null, dashPaths: null, dashLevel: null
+    });
   };
   const size = Math.max(10, Math.round(maxPoints));
   for (const path of paths) {
@@ -416,19 +517,54 @@ function chunkPaths(paths, maxPoints) {
   return chunks;
 }
 
-function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
-  const cfg = getCoastlineConfig(config, dark);
+const lerpPoint = (p, q, t) => ({ lat: p.lat + (q.lat - p.lat) * t, lng: p.lng + (q.lng - p.lng) * t });
+
+/**
+ * Cuts a line into short dashes: `dashKm` drawn, then a gap, repeating every
+ * `pitchKm` along the line. Google's 3D lines can't be dashed, so each dash is
+ * its own short line.
+ */
+function dashPath(path, pitchKm, dashKm) {
+  const out = [];
+  let cur = null;     // the dash being drawn
+  let pos = 0;        // distance travelled along the path so far
+  for (let i = 0; i < path.length - 1; i++) {
+    const a = path[i], b = path[i + 1];
+    if (Math.abs(b.lng - a.lng) > 180) { cur = null; continue; }   // segment crosses the date line
+    const segKm = haversineKm(a.lat, a.lng, b.lat, b.lng);
+    if (segKm < 1e-6) continue;
+    let s = 0;
+    while (s < segKm - 1e-9) {
+      const phase = (pos + s) % pitchKm;
+      const inDash = phase < dashKm - 1e-9;
+      const toSwitch = Math.max(1e-6, inDash ? dashKm - phase : pitchKm - phase);
+      const step = Math.min(toSwitch, segKm - s);
+      if (inDash) {
+        if (!cur) cur = [lerpPoint(a, b, s / segKm)];
+        cur.push(lerpPoint(a, b, (s + step) / segKm));
+        if (step >= toSwitch - 1e-9) { out.push(cur); cur = null; }
+      }
+      s += step;
+    }
+    pos += segKm;
+  }
+  if (cur && cur.length >= 2) out.push(cur);
+  return out;
+}
+
+function addGlobeLineLayer(globe, Polyline3DElement, cfg, dark) {
   if (!cfg.enabled || !Polyline3DElement) return () => {};
 
   const rgbStroke = toRgbHex(cfg.strokeColor, dark ? '#00ffcc' : '#0088cc');
-  const rgbOuter = toRgbHex(cfg.glowColor, rgbStroke);
-  // Same recipe as the flat map: a thin bright line drawn over a wide, faint
-  // copy of itself. (The 3D line's built-in "outer" band stays inside the line's
-  // own width, so it can't make a wide glow by itself.)
-  const coreWidth = Math.max(1, cfg.baseStrokeWeight * cfg.globeWidthScale);
+  const rgbGlow = toRgbHex(cfg.glowColor, rgbStroke);
+  // Same recipe as the flat map: a thin bright line over a wide, faint copy of it.
+  const coreWidth = Math.max(0.5, cfg.baseStrokeWeight * cfg.globeWidthScale);
   const glowWidth = cfg.glowOpacity > 0 ? cfg.glowWeight * cfg.globeWidthScale : 0;
+  // A dotted layer that is drawn as a continuous line (too far away for dots to
+  // show) is dimmed to roughly the same amount of ink as the dots.
+  const faintScale = cfg.dotted ? Math.max(0.35, cfg.dotLength / cfg.dotSpacing) : 1;
   const BATCH_SIZE = 250;            // pieces handled per frame while loading
-  const MAX_ATTACH_PER_UPDATE = 150; // pieces added per frame when many return at once
+  const MAX_NEW_ELEMENTS = 400;      // line elements created per frame
 
   let chunks = [];
   let disposed = false;
@@ -437,14 +573,18 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
   let pollId = null;
   let batchComplete = false;
   let lastStep = null;
+  let dashesOn = false;              // dotted layers: real dashes (true) or a faint continuous line (false)
+  let dashLevel = null;              // dash size is re-chosen once per doubling of distance
+  let dashElements = 0;              // dash elements in use, kept under cfg.globeMaxDashes
 
   function computeGlobeColors(range) {
-    const step = computeFadeFactor(range, cfg.fadeStartRange, cfg.fadeEndRange, true, cfg.opacitySteps);
-    return {
-      step,
-      strokeColor: withAlphaHex(rgbStroke, step * cfg.strokeOpacity),
-      glowColor: withAlphaHex(rgbOuter, Math.min(0.9, step * cfg.glowOpacity * cfg.globeGlowBoost))
-    };
+    const hidden = cfg.globeMaxRange != null && range > cfg.globeMaxRange;
+    const step = hidden ? 0 : computeFadeFactor(range, cfg.fadeStartRange, cfg.fadeEndRange, true, cfg.opacitySteps);
+    const palette = scale => ({
+      stroke: withAlphaHex(rgbStroke, step * cfg.strokeOpacity * scale),
+      glow: withAlphaHex(rgbGlow, Math.min(0.9, step * cfg.glowOpacity * cfg.globeGlowBoost * scale))
+    });
+    return { step, full: palette(1), faint: palette(faintScale) };
   }
 
   function readCamera() {
@@ -453,12 +593,14 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
   }
 
   // How far from the camera's centre point (in km along the surface) we still
-  // keep coastlines. Generous on purpose so nothing pops in at the screen edge
-  // when the camera is tilted; never more than the distance to the horizon.
+  // keep lines. Generous on purpose so nothing pops in at the screen edge when
+  // the camera is tilted; never more than the distance to the horizon. Dashes are
+  // far more numerous than plain lines, so they use a tighter radius.
   function viewRadiusKm(rangeM) {
     const rangeKm = rangeM / 1000;
     const horizonKm = EARTH_KM * Math.acos(EARTH_KM / (EARTH_KM + rangeKm));
-    return Math.min(horizonKm, rangeKm * 2.5 + 300);
+    const generous = Math.min(horizonKm, rangeKm * 2.5 + 300);
+    return cfg.dotted && dashesOn ? Math.min(generous, rangeKm * 0.9 + 50) : generous;
   }
 
   function cullingFor(cam) {
@@ -466,70 +608,141 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
     return { on, radius: on ? viewRadiusKm(cam.range) : Infinity };
   }
 
-  // A piece that is already on the globe is kept until it is clearly out of
-  // view (25% further out), so panning back and forth doesn't flicker pieces.
+  // A piece that is already on the globe is kept until it is clearly out of view
+  // (25% further out), so panning back and forth doesn't flicker pieces.
   function wants(chunk, cam, cull) {
     if (!cull.on) return true;
     const gap = haversineKm(cam.lat, cam.lng, chunk.lat, chunk.lng) - chunk.radiusKm;
     return gap <= (chunk.attached ? cull.radius * 1.25 : cull.radius);
   }
 
-  function attach(chunk, colors) {
-    if (!chunk.el) {                       // elements are created only when first needed
-      const make = (color, width) => {
-        const el = new Polyline3DElement({
-          strokeColor: color,
-          strokeWidth: width,
-          altitudeMode: cfg.globeAltitudeMode,
-          drawsOccludedSegments: false
-        });
-        el.path = chunk.path;
-        return el;
-      };
-      chunk.glow = glowWidth > 0 ? make(colors.glowColor, glowWidth) : null;
-      chunk.el = make(colors.strokeColor, coreWidth);
-    } else {
-      chunk.el.strokeColor = colors.strokeColor;
-      if (chunk.glow) chunk.glow.strokeColor = colors.glowColor;
+  // Dotted layers only: decide between real dashes and a faint continuous line,
+  // and which dash size to use. Both have a little hysteresis so they don't flip-flop.
+  function updateModes(cam) {
+    if (!cfg.dotted) return;
+    if (!dashesOn && cam.range <= cfg.globeDotsMaxRange) dashesOn = true;
+    else if (dashesOn && cam.range > cfg.globeDotsMaxRange * 1.1) dashesOn = false;
+    const rangeKm = Math.max(1, cam.range / 1000);
+    if (dashLevel === null || Math.abs(Math.log2(rangeKm) - dashLevel) > 0.75) {
+      dashLevel = Math.round(Math.log2(rangeKm));
     }
-    chunk.attached = true;
-    if (chunk.glow) globe.append(chunk.glow);   // glow first so the bright line sits on top
-    globe.append(chunk.el);
   }
 
-  function detach(chunk) {
-    if (!chunk.attached) return;
+  function dashSpec(level) {
+    const kmPerPx = (2 * 2 ** level * HALF_FOV_TAN) / Math.max(200, globe.clientHeight || 800);
+    return { pitchKm: cfg.dotSpacing * kmPerPx, dashKm: cfg.dotLength * kmPerPx };
+  }
+
+  const wantedSig = chunk => {
+    if (!(cfg.dotted && dashesOn)) return 'line';
+    return chunk.capped === dashLevel ? 'line' : `dashes:${dashLevel}`;
+  };
+  const paletteOf = (chunk, colors) => (cfg.dotted && chunk.sig === 'line' ? colors.faint : colors.full);
+
+  function makeLine(path, color, width) {
+    const el = new Polyline3DElement({
+      strokeColor: color,
+      strokeWidth: width,
+      altitudeMode: cfg.globeAltitudeMode,
+      drawsOccludedSegments: false
+    });
+    el.path = path;
+    return el;
+  }
+
+  function dropParts(chunk) {
+    if (!chunk.parts) return;
+    for (const p of chunk.parts) { p.glow?.remove(); p.core.remove(); }
+    if (chunk.sig?.startsWith('dashes')) dashElements -= chunk.parts.length;
+    chunk.parts = null;
+    chunk.sig = null;
     chunk.attached = false;
-    chunk.glow?.remove();
-    chunk.el.remove();
+  }
+
+  /** Puts a piece on the globe in the shape the camera currently calls for. Returns how many elements it created. */
+  function show(chunk, colors) {
+    let created = 0;
+    const sig = wantedSig(chunk);
+    if (chunk.sig !== sig) {
+      dropParts(chunk);
+      let finalSig = sig;
+      let paths = [chunk.path];
+      if (sig.startsWith('dashes')) {
+        const spec = dashSpec(dashLevel);
+        paths = dashPath(chunk.path, spec.pitchKm, spec.dashKm);
+        if (dashElements + paths.length > cfg.globeMaxDashes) {   // over the cap: use a plain line for this piece
+          finalSig = 'line';
+          paths = [chunk.path];
+          chunk.capped = dashLevel;
+        }
+      }
+      chunk.sig = finalSig;
+      const pal = paletteOf(chunk, colors);
+      const withGlow = glowWidth > 0 && (finalSig === 'line' || cfg.globeDashGlow);
+      chunk.parts = paths.map(p => ({
+        glow: withGlow ? makeLine(p, pal.glow, glowWidth) : null,
+        core: makeLine(p, pal.stroke, coreWidth)
+      }));
+      if (finalSig !== 'line') dashElements += chunk.parts.length;
+      created = chunk.parts.length * (withGlow ? 2 : 1);
+    } else {
+      restyle(chunk, colors);
+    }
+    chunk.attached = true;
+    for (const p of chunk.parts) {
+      if (p.glow) globe.append(p.glow);   // glow first so the bright line sits on top
+      globe.append(p.core);
+    }
+    return created;
+  }
+
+  function restyle(chunk, colors) {
+    const pal = paletteOf(chunk, colors);
+    for (const p of chunk.parts) {
+      p.core.strokeColor = pal.stroke;
+      if (p.glow) p.glow.strokeColor = pal.glow;
+    }
+  }
+
+  function hide(chunk) {
+    if (!chunk.attached) return;
+    chunk.capped = null;                      // a piece that comes back later may get dashes again
+    if (chunk.sig?.startsWith('dashes')) { dropParts(chunk); return; }   // dashes are cheap to rebuild, so free them
+    chunk.attached = false;
+    for (const p of chunk.parts) { p.glow?.remove(); p.core.remove(); }
   }
 
   function update(force = false) {
     if (disposed || !batchComplete) return;
     const cam = readCamera();
     const colors = computeGlobeColors(cam.range);
-    const restyle = force || colors.step !== lastStep;
+    const restyleAll = force || colors.step !== lastStep;
     lastStep = colors.step;
 
-    // Fully faded out: take every line off the globe.
+    // Fully faded out (or hidden by distance): take every line off the globe.
     if (colors.step === 0) {
-      for (const c of chunks) detach(c);
+      for (const c of chunks) hide(c);
       return;
     }
 
+    updateModes(cam);
     const cull = cullingFor(cam);
-    let added = 0;
+    let created = 0;
     let deferred = false;
-    for (const c of chunks) {
-      const want = wants(c, cam, cull);
-      if (want && !c.attached) {
-        if (added < MAX_ATTACH_PER_UPDATE) { attach(c, colors); added++; }
-        else deferred = true;
-      } else if (!want && c.attached) {
-        detach(c);
-      } else if (want && restyle) {          // only pieces on the globe get restyled
-        c.el.strokeColor = colors.strokeColor;
-        if (c.glow) c.glow.strokeColor = colors.glowColor;
+    // With dashes the element cap can run out, so the pieces nearest the camera go first.
+    const order = cfg.dotted && dashesOn
+      ? chunks
+        .map(c => [haversineKm(cam.lat, cam.lng, c.lat, c.lng), c])
+        .sort((a, b) => a[0] - b[0])
+        .map(entry => entry[1])
+      : chunks;
+    for (const c of order) {
+      if (!wants(c, cam, cull)) { hide(c); continue; }
+      if (!c.attached || c.sig !== wantedSig(c)) {
+        if (created >= MAX_NEW_ELEMENTS) { deferred = true; continue; }   // do the rest next frame
+        created += show(c, colors);
+      } else if (restyleAll) {
+        restyle(c, colors);                   // only pieces on the globe get restyled
       }
     }
     if (deferred) scheduleUpdate();
@@ -554,11 +767,14 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
         batchRafId = null;
         const cam = readCamera();
         const colors = computeGlobeColors(cam.range);
+        updateModes(cam);
         const cull = cullingFor(cam);
 
         const end = Math.min(index + BATCH_SIZE, chunks.length);
+        // When dashes are wanted, leave them to update(), which builds the nearest pieces first.
+        const deferDashes = cfg.dotted && dashesOn;
         for (; index < end; index++) {
-          if (colors.step > 0 && wants(chunks[index], cam, cull)) attach(chunks[index], colors);
+          if (colors.step > 0 && !deferDashes && wants(chunks[index], cam, cull)) show(chunks[index], colors);
         }
 
         if (index < chunks.length) {
@@ -572,9 +788,7 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
       batchRafId = requestAnimationFrame(step);
     })
     .catch(err => {
-      if (!disposed) {
-        console.warn(`[coastlines:globe] Failed to load coastlines from "${cfg.url}":`, err);
-      }
+      if (!disposed) console.warn(`[${cfg.key}:globe] Failed to load lines from "${cfg.url}":`, err);
     });
 
   const onCameraChange = () => scheduleUpdate();
@@ -589,9 +803,20 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
     if (updateRafId !== null) cancelAnimationFrame(updateRafId);
     clearInterval(pollId);
     for (const name of cameraEvents) globe.removeEventListener(name, onCameraChange);
-    for (const c of chunks) { c.glow?.remove(); c.el?.remove(); }
+    for (const c of chunks) {
+      if (c.parts) for (const p of c.parts) { p.glow?.remove(); p.core.remove(); }
+    }
     chunks = [];
   };
+}
+
+function addGlobeLineLayers(globe, Polyline3DElement, config, dark) {
+  const cleanups = [];
+  for (const layer of LINE_LAYERS) {
+    const cfg = getLineLayerConfig(config, dark, layer);
+    if (cfg.enabled) cleanups.push(addGlobeLineLayer(globe, Polyline3DElement, cfg, dark));
+  }
+  return () => cleanups.forEach(fn => fn());
 }
 
 export async function create(container, opts) {
@@ -616,7 +841,7 @@ async function createFlat(container, maps, { points, config, dark, onSelect, onM
     mapTypeControlOptions: { position: maps.ControlPosition.TOP_RIGHT }
   });
 
-  const cleanupCoastlines = addCoastlineLayer(map, maps, config, dark);
+  const cleanupLines = addFlatLineLayers(map, maps, config, dark);
 
   const byId = new globalThis.Map();
   for (const p of points) {
@@ -655,7 +880,7 @@ async function createFlat(container, maps, { points, config, dark, onSelect, onM
       }
     },
     destroy() {
-      cleanupCoastlines();
+      cleanupLines();
       for (const m of byId.values()) m.map = null;
       maps.event.clearInstanceListeners(map);
     }
@@ -677,7 +902,7 @@ async function createGlobe(container, maps, { points, config, dark, onSelect, on
   });
   container.appendChild(globe);
 
-  const cleanupCoastlines = addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark);
+  const cleanupLines = addGlobeLineLayers(globe, Polyline3DElement, config, dark);
 
   const byId = new Map();
   for (const p of points) {
@@ -720,7 +945,7 @@ async function createGlobe(container, maps, { points, config, dark, onSelect, on
       });
     },
     destroy() {
-      cleanupCoastlines();
+      cleanupLines();
       globe.remove();
     }
   };
