@@ -900,7 +900,7 @@ async function createFlat(container, maps, { points, config, dark, onSelect, onM
   const map = new Map(container, {
     center: { lat: 20, lng: 0 },
     zoom: 2,
-    mapId: config.google.mapId || 'DEMO_MAP_ID',
+    mapId: config.google.mapId || '4bb5782c897c37ecf8af0b19',
     colorScheme: dark ? 'DARK' : 'LIGHT',
     gestureHandling: 'greedy',
     streetViewControl: false,
