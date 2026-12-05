@@ -126,6 +126,14 @@ function getCoastlineConfig(config, dark) {
     globeChunkPoints: coastlineCfg.globeChunkPoints ?? 400,
     globeCullAboveRange: coastlineCfg.globeCullAboveRange ?? 4000000,
     globeAltitudeMode: coastlineCfg.globeAltitudeMode ?? 'CLAMP_TO_GROUND',
+    // Globe line widths are in device pixels, flat-map widths in screen pixels, so
+    // by default widths are multiplied by the display's pixel ratio (2 on Retina)
+    // to make both views match. Set a number (e.g. 1) to override.
+    globeWidthScale: typeof coastlineCfg.globeWidthScale === 'number'
+      ? coastlineCfg.globeWidthScale
+      : (globalThis.devicePixelRatio || 1),
+    // 1 = same glow strength as the flat map; raise it to make the globe glow stronger.
+    globeGlowBoost: coastlineCfg.globeGlowBoost ?? 1,
     strokeColor,
     baseStrokeWeight,
     strokeOpacity,
@@ -414,9 +422,11 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
 
   const rgbStroke = toRgbHex(cfg.strokeColor, dark ? '#00ffcc' : '#0088cc');
   const rgbOuter = toRgbHex(cfg.glowColor, rgbStroke);
-  const globeStrokeWidth = Math.max(2.4, cfg.baseStrokeWeight * 1.8);
-  const globeGlowBoost = dark ? 1.8 : 1.6;
-  const globeOuterWidth = cfg.glowOpacity > 0 ? 0.65 : 0;
+  // Same recipe as the flat map: a thin bright line drawn over a wide, faint
+  // copy of itself. (The 3D line's built-in "outer" band stays inside the line's
+  // own width, so it can't make a wide glow by itself.)
+  const coreWidth = Math.max(1, cfg.baseStrokeWeight * cfg.globeWidthScale);
+  const glowWidth = cfg.glowOpacity > 0 ? cfg.glowWeight * cfg.globeWidthScale : 0;
   const BATCH_SIZE = 250;            // pieces handled per frame while loading
   const MAX_ATTACH_PER_UPDATE = 150; // pieces added per frame when many return at once
 
@@ -430,16 +440,10 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
 
   function computeGlobeColors(range) {
     const step = computeFadeFactor(range, cfg.fadeStartRange, cfg.fadeEndRange, true, cfg.opacitySteps);
-    const strokeAlpha = step * cfg.strokeOpacity;
-    const glowAlpha = cfg.glowOpacity > 0
-      ? Math.min(0.6, step * cfg.glowOpacity * globeGlowBoost)
-      : 0;
-
     return {
       step,
-      strokeColor: withAlphaHex(rgbStroke, strokeAlpha),
-      outerColor: globeOuterWidth > 0 ? withAlphaHex(rgbOuter, glowAlpha) : '#00000000',
-      outerWidth: globeOuterWidth
+      strokeColor: withAlphaHex(rgbStroke, step * cfg.strokeOpacity),
+      glowColor: withAlphaHex(rgbOuter, Math.min(0.9, step * cfg.glowOpacity * cfg.globeGlowBoost))
     };
   }
 
@@ -472,26 +476,31 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
 
   function attach(chunk, colors) {
     if (!chunk.el) {                       // elements are created only when first needed
-      chunk.el = new Polyline3DElement({
-        strokeColor: colors.strokeColor,
-        strokeWidth: globeStrokeWidth,
-        outerColor: colors.outerColor,
-        outerWidth: colors.outerWidth,
-        altitudeMode: cfg.globeAltitudeMode,
-        drawsOccludedSegments: false
-      });
-      chunk.el.path = chunk.path;
+      const make = (color, width) => {
+        const el = new Polyline3DElement({
+          strokeColor: color,
+          strokeWidth: width,
+          altitudeMode: cfg.globeAltitudeMode,
+          drawsOccludedSegments: false
+        });
+        el.path = chunk.path;
+        return el;
+      };
+      chunk.glow = glowWidth > 0 ? make(colors.glowColor, glowWidth) : null;
+      chunk.el = make(colors.strokeColor, coreWidth);
     } else {
       chunk.el.strokeColor = colors.strokeColor;
-      chunk.el.outerColor = colors.outerColor;
+      if (chunk.glow) chunk.glow.strokeColor = colors.glowColor;
     }
     chunk.attached = true;
+    if (chunk.glow) globe.append(chunk.glow);   // glow first so the bright line sits on top
     globe.append(chunk.el);
   }
 
   function detach(chunk) {
     if (!chunk.attached) return;
     chunk.attached = false;
+    chunk.glow?.remove();
     chunk.el.remove();
   }
 
@@ -520,7 +529,7 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
         detach(c);
       } else if (want && restyle) {          // only pieces on the globe get restyled
         c.el.strokeColor = colors.strokeColor;
-        c.el.outerColor = colors.outerColor;
+        if (c.glow) c.glow.strokeColor = colors.glowColor;
       }
     }
     if (deferred) scheduleUpdate();
@@ -580,7 +589,7 @@ function addGlobeCoastlineLayer(globe, Polyline3DElement, config, dark) {
     if (updateRafId !== null) cancelAnimationFrame(updateRafId);
     clearInterval(pollId);
     for (const name of cameraEvents) globe.removeEventListener(name, onCameraChange);
-    for (const c of chunks) if (c.el) c.el.remove();
+    for (const c of chunks) { c.glow?.remove(); c.el?.remove(); }
     chunks = [];
   };
 }
