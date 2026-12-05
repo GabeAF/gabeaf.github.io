@@ -158,6 +158,7 @@ function getLineLayerConfig(config, dark, layer) {
     globeCulling: c.globeCulling !== false,
     globeChunkPoints: c.globeChunkPoints ?? 400,
     globeCullAboveRange: c.globeCullAboveRange ?? 4000000,
+    globeMinPieceSize: c.globeMinPieceSize ?? 2,   // globe: skip pieces smaller than this many screen pixels (0 = never)
     globeAltitudeMode: c.globeAltitudeMode ?? 'CLAMP_TO_GROUND',
     // Globe line widths are in device pixels, flat-map widths in screen pixels, so by
     // default widths are multiplied by the display's pixel ratio (2 on Retina) to make
@@ -277,9 +278,18 @@ function extractLinePaths(geojson) {
   const paths = [];
   const toLatLngPath = coords => {
     if (!Array.isArray(coords) || coords.length < 2) return null;
-    const path = coords
-      .filter(pt => Array.isArray(pt) && typeof pt[0] === 'number' && typeof pt[1] === 'number')
-      .map(([lng, lat]) => ({ lat, lng }));
+    // Google's 3D engine can throw on lines with repeated points (zero-length
+    // segments) or invalid numbers, so those are dropped here. Points closer than
+    // about a metre to the previous one add nothing visible.
+    const path = [];
+    for (const pt of coords) {
+      if (!Array.isArray(pt)) continue;
+      const [lng, lat] = pt;
+      if (!Number.isFinite(lng) || !Number.isFinite(lat) || Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
+      const prev = path[path.length - 1];
+      if (prev && Math.abs(prev.lat - lat) < 1e-5 && Math.abs(prev.lng - lng) < 1e-5) continue;
+      path.push({ lat, lng });
+    }
     return path.length >= 2 ? path : null;
   };
 
@@ -526,6 +536,10 @@ const lerpPoint = (p, q, t) => ({ lat: p.lat + (q.lat - p.lat) * t, lng: p.lng +
  */
 function dashPath(path, pitchKm, dashKm) {
   const out = [];
+  // A dash shorter than a metre is a rounding leftover; Google's 3D engine can throw on it.
+  const emit = d => {
+    if (d.length >= 2 && haversineKm(d[0].lat, d[0].lng, d[d.length - 1].lat, d[d.length - 1].lng) > 1e-3) out.push(d);
+  };
   let cur = null;     // the dash being drawn
   let pos = 0;        // distance travelled along the path so far
   for (let i = 0; i < path.length - 1; i++) {
@@ -542,13 +556,13 @@ function dashPath(path, pitchKm, dashKm) {
       if (inDash) {
         if (!cur) cur = [lerpPoint(a, b, s / segKm)];
         cur.push(lerpPoint(a, b, (s + step) / segKm));
-        if (step >= toSwitch - 1e-9) { out.push(cur); cur = null; }
+        if (step >= toSwitch - 1e-9) { emit(cur); cur = null; }
       }
       s += step;
     }
     pos += segKm;
   }
-  if (cur && cur.length >= 2) out.push(cur);
+  if (cur) emit(cur);
   return out;
 }
 
@@ -589,7 +603,7 @@ function addGlobeLineLayer(globe, Polyline3DElement, cfg, dark) {
 
   function readCamera() {
     const c = globe.center;
-    return { range: globe.range ?? 20000000, lat: c?.lat ?? 0, lng: c?.lng ?? 0 };
+    return { range: globe.range ?? 20000000, lat: c?.lat ?? 0, lng: c?.lng ?? 0, tilt: globe.tilt ?? 0 };
   }
 
   // How far from the camera's centre point (in km along the surface) we still
@@ -604,13 +618,22 @@ function addGlobeLineLayer(globe, Polyline3DElement, cfg, dark) {
   }
 
   function cullingFor(cam) {
-    const on = cfg.globeCulling && cam.range < cfg.globeCullAboveRange;
-    return { on, radius: on ? viewRadiusKm(cam.range) : Infinity };
+    // Far out, most of the planet is nearly in view, so culling only trims the far
+    // side of the globe, and only while the camera looks straight down (when it is
+    // tilted, the visible area is no longer centred on the camera's target).
+    const far = cam.range >= cfg.globeCullAboveRange;
+    const on = cfg.globeCulling && (!far || cam.tilt < 15);
+    const radius = on ? viewRadiusKm(cam.range) * (far ? 1.1 : 1) : Infinity;
+    // Pieces too small to be seen are left out (about how many km one screen pixel covers).
+    const kmPerPx = (2 * (cam.range / 1000) * HALF_FOV_TAN) / Math.max(200, globe.clientHeight || 800);
+    return { on, radius, minDiameterKm: cfg.globeMinPieceSize * kmPerPx };
   }
 
   // A piece that is already on the globe is kept until it is clearly out of view
-  // (25% further out), so panning back and forth doesn't flicker pieces.
+  // (25% further out) or clearly too small (20% under the limit), so panning and
+  // zooming back and forth doesn't flicker pieces.
   function wants(chunk, cam, cull) {
+    if (chunk.radiusKm * 2 < cull.minDiameterKm * (chunk.attached ? 0.8 : 1)) return false;
     if (!cull.on) return true;
     const gap = haversineKm(cam.lat, cam.lng, chunk.lat, chunk.lng) - chunk.radiusKm;
     return gap <= (chunk.attached ? cull.radius * 1.25 : cull.radius);
