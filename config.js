@@ -26,10 +26,13 @@ window.ATLAS_CONFIG = {
     //   scheme    'dark' or 'light' locks the style (and hides Google's own mode/type controls),
     //             'auto' follows the visitor's system and keeps Google's dark/light control
     //   overlays  true = coastlines, borders, state lines and city lights; false = plain Google map
-    //   mapOptions  (optional) extra Google map settings for this style, e.g. { mapTypeControl: true }
+    //   mapOptions    (optional) extra settings for this style's flat map, e.g. { mapTypeControl: true }
+    //   globeOptions  (optional) extra settings for its globe, e.g. { defaultUIHidden: false } to bring back Google's buttons
     styles: [
-      { id: 'defcon',  name: 'DEFCON',  mapId: '4bb5782c897c37ecf8af0b19', scheme: 'dark', overlays: true },
-      { id: 'default', name: 'Default', mapId: 'DEMO_MAP_ID',              scheme: 'auto', overlays: false }
+      { id: 'light',  name: 'Light',  mapId: 'DEMO_MAP_ID',              scheme: 'light', overlays: false },
+      { id: 'dark',   name: 'Dark',   mapId: 'DEMO_MAP_ID',              scheme: 'dark',  overlays: false },
+      { id: 'paper',  name: 'Paper',  mapId: '4bb5782c897c37ecf8af0b19', scheme: 'light', overlays: false },
+      { id: 'defcon', name: 'DEFCON', mapId: '4bb5782c897c37ecf8af0b19', scheme: 'dark',  overlays: true }
     ],
     defaultStyle: 'defcon',
 
