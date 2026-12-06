@@ -135,7 +135,7 @@ const dataUrl = file => new URL(`./data/${file}`, import.meta.url).href;
 const LINE_LAYERS = [
   // Subdivisions come from two files that cover different countries, drawn together as one layer.
   { key: 'subdivisions', files: ['ne_50m_admin_1_states_provinces_lines.json', 'ne_10m_admin_1_states_provinces_lines.json'],
-    dotted: true, strokeScale: 0.5, glowScale: 0.5, z: 10 },
+    dotted: false, strokeScale: 0.5, glowScale: 0.5, z: 10 },
   { key: 'borders',      files: ['ne_50m_admin_0_boundary_lines_land.json'], dotted: false, strokeScale: 1, glowScale: 1, z: 20 },
   { key: 'coastlines',   files: ['ne_50m_coastline.geojson'],               dotted: false, strokeScale: 1, glowScale: 1, z: 30 }
 ];
@@ -900,7 +900,7 @@ async function createFlat(container, maps, { points, config, dark, onSelect, onM
   const map = new Map(container, {
     center: { lat: 20, lng: 0 },
     zoom: 2,
-    mapId: config.google.mapId || '4bb5782c897c37ecf8af0b19',
+    mapId: config.google.mapId || 'DEMO_MAP_ID',
     colorScheme: dark ? 'DARK' : 'LIGHT',
     gestureHandling: 'greedy',
     streetViewControl: false,
