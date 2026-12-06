@@ -137,8 +137,8 @@ const DEFAULT_MAP_ID = '4bb5782c897c37ecf8af0b19';
 
 const LINE_LAYERS = [
   // Subdivisions come from two files that cover different countries, drawn together as one layer.
-  // Filled city areas: drawn underneath the lines, soft halo made of a few enlarged, fainter copies of each area (no outline strokes).
-  { key: 'urbanAreas',   files: ['ne_50m_urban_areas.json'], fill: true, fillOpacity: 0.3, glowOpacity: 0.3,   // glowOpacity here = strength of the soft halo around each area
+  // Filled city areas: drawn underneath the lines, same colour as the coastlines (no glow; set urbanAreas.glowOpacity to add one).
+  { key: 'urbanAreas',   files: ['ne_50m_urban_areas.json'], fill: true, fillOpacity: 0.3, glowOpacity: 0,   // fill only, no glow
     // City-light yellow, and gone sooner than the lines (coastlines fade over zoom 7.8-10.8 / 600-140 km).
     fillColors: { dark: '#ffcc33', light: '#e69500' },
     fade: { fadeStartZoom: 6.3, fadeEndZoom: 8.8, fadeStartRange: 1000000, fadeEndRange: 300000 },
@@ -185,9 +185,7 @@ function getLineLayerConfig(config, dark, layer) {
     // Filled layers (urban areas)
     fill: !!layer.fill,
     fillColor: own.fillColor || (layer.fillColors ? (dark ? layer.fillColors.dark : layer.fillColors.light) : strokeColor),
-    fillOpacity: own.fillOpacity ?? layer.fillOpacity ?? 0.3,
-    glowRings: Math.max(0, Math.round(own.glowRings ?? 3)),   // halo steps; more = smoother (and heavier)
-    glowSpread: own.glowSpread ?? 1,                          // halo width as a share of each area's own size   // baseline fill opacity, fades with zoom like the lines
+    fillOpacity: own.fillOpacity ?? layer.fillOpacity ?? 0.3,   // baseline fill opacity, fades with zoom like the lines
 
     // Dotted lines
     dotted: own.dotted ?? layer.dotted,
@@ -508,52 +506,10 @@ function createDottedFlatOverlay(map, maps, cfg) {
   return { load, setOpacity, destroy };
 }
 
-/**
- * Enlarges a ring about its own centre (k = 1.5 makes it 50% wider). Several enlarged,
- * faint copies stacked under a fill read as a soft glow without any outline stroke.
- * Works on [lng, lat] pairs.
- */
-function scaleRingLngLat(ring, k) {
-  const n = ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]
-    ? ring.length - 1 : ring.length;
-  let cx = 0, cy = 0;
-  for (let i = 0; i < n; i++) { cx += ring[i][0]; cy += ring[i][1]; }
-  cx /= n; cy /= n;
-  const cos = Math.max(0.05, Math.cos(cy * Math.PI / 180));
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    const lng = cx + (ring[i][0] - cx) * k;
-    const lat = cy + (ring[i][1] - cy) * k;
-    out.push([Math.max(-180, Math.min(180, lng)), Math.max(-89.9, Math.min(89.9, lat))]);
-  }
-  out.push(out[0]);
-  return out;
-}
-
-function scaledPolygonFeatures(geojson, k) {
-  const features = [];
-  const addPolygon = rings => {
-    if (Array.isArray(rings) && rings[0]?.length >= 4) {
-      features.push({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [scaleRingLngLat(rings[0], k)] } });
-    }
-  };
-  const visit = geom => {
-    if (!geom) return;
-    if (geom.type === 'Polygon') addPolygon(geom.coordinates);
-    else if (geom.type === 'MultiPolygon' && Array.isArray(geom.coordinates)) geom.coordinates.forEach(addPolygon);
-    else if (geom.type === 'GeometryCollection' && Array.isArray(geom.geometries)) geom.geometries.forEach(visit);
-  };
-  if (geojson?.type === 'FeatureCollection' && Array.isArray(geojson.features)) geojson.features.forEach(f => visit(f?.geometry));
-  else if (geojson?.type === 'Feature') visit(geojson.geometry);
-  else visit(geojson);
-  return { type: 'FeatureCollection', features };
-}
-
-/** Filled polygons with no outline, plus a few enlarged fainter copies underneath as a soft glow. */
+/** Filled polygons with no outline, plus a wide faint outline underneath as the glow. */
 function createFillFlatOverlay(map, maps, cfg) {
   const fillLayer = new maps.Data({ map });
-  const haloLayers = [];             // outermost first
-  const haloCount = cfg.glowOpacity > 0 ? cfg.glowRings : 0;
+  const glowLayer = cfg.glowOpacity > 0 ? new maps.Data({ map }) : null;
   let loaded = false;
   let disposed = false;
   let lastKey = null;
@@ -562,8 +518,8 @@ function createFillFlatOverlay(map, maps, cfg) {
     if (disposed || !loaded) return;
     const clamped = clamp01(factor);
     const fillOpacity = Number((cfg.fillOpacity * clamped).toFixed(3));
-    const haloOpacity = Number((cfg.glowOpacity / Math.max(1, haloCount) * clamped).toFixed(3));
-    const key = `${fillOpacity}|${haloOpacity}`;
+    const glowOpacity = glowLayer ? Number((cfg.glowOpacity * clamped).toFixed(3)) : 0;
+    const key = `${fillOpacity}|${glowOpacity}`;
     if (!force && key === lastKey) return;
     lastKey = key;
 
@@ -575,11 +531,12 @@ function createFillFlatOverlay(map, maps, cfg) {
       visible: clamped > 0,
       zIndex: cfg.z + 1
     });
-    for (const layer of haloLayers) {
-      layer.setStyle({
-        fillColor: cfg.fillColor,
-        fillOpacity: haloOpacity,
-        strokeWeight: 0,
+    if (glowLayer) {
+      glowLayer.setStyle({
+        strokeColor: cfg.glowColor,
+        strokeWeight: cfg.glowWeight,
+        strokeOpacity: glowOpacity,
+        fillOpacity: 0,
         clickable: false,
         visible: clamped > 0,
         zIndex: cfg.z
@@ -590,18 +547,13 @@ function createFillFlatOverlay(map, maps, cfg) {
   function load(geojson) {
     if (disposed || loaded) return;
     fillLayer.addGeoJson(geojson);
-    for (let i = haloCount; i >= 1; i--) {
-      const layer = new maps.Data({ map });
-      layer.addGeoJson(scaledPolygonFeatures(geojson, 1 + cfg.glowSpread * i / haloCount));
-      haloLayers.push(layer);
-    }
+    if (glowLayer) glowLayer.addGeoJson(geojson);
     loaded = true;
   }
 
   function destroy() {
     disposed = true;
-    for (const layer of haloLayers) { layer.setMap(null); clearDataLayer(layer); }
-    haloLayers.length = 0;
+    if (glowLayer) { glowLayer.setMap(null); clearDataLayer(glowLayer); }
     fillLayer.setMap(null);
     clearDataLayer(fillLayer);
   }
@@ -1039,11 +991,11 @@ function extractPolygons(geojson) {
   return out;
 }
 
-/** Filled areas on the globe (Polygon3DElement) with a soft halo of enlarged, fainter copies underneath. Same culling idea as the lines. */
+/** Filled areas on the globe (Polygon3DElement) with an outline-glow underneath. Same culling idea as the lines. */
 function addGlobeFillLayer(globe, Polygon3DElement, Polyline3DElement, cfg) {
   const rgbFill = toRgbHex(cfg.fillColor);
-  const rgbGlow = rgbFill;   // the halo is the same colour as the fill
-  const haloCount = cfg.glowOpacity > 0 ? cfg.glowRings : 0;
+  const rgbGlow = toRgbHex(cfg.glowColor, rgbFill);
+  const glowWidth = cfg.glowOpacity > 0 ? cfg.glowWeight * cfg.globeWidthScale : 0;
   const MAX_NEW_ELEMENTS = 400;
 
   let areas = [];
@@ -1058,7 +1010,7 @@ function addGlobeFillLayer(globe, Polygon3DElement, Polyline3DElement, cfg) {
     return {
       step,
       fill: withAlphaHex(rgbFill, step * cfg.fillOpacity),
-      glow: withAlphaHex(rgbGlow, Math.min(0.9, step * cfg.glowOpacity * cfg.globeGlowBoost / Math.max(1, haloCount)))
+      glow: withAlphaHex(rgbGlow, Math.min(0.9, step * cfg.glowOpacity * cfg.globeGlowBoost))
     };
   };
 
@@ -1084,15 +1036,6 @@ function addGlobeFillLayer(globe, Polygon3DElement, Polyline3DElement, cfg) {
     return gap <= (a.attached ? cull.radius * 1.25 : cull.radius);
   }
 
-  // The same outline enlarged about its centre (lng stretched back by cos(lat) so the shape stays round).
-  function enlarged(ring, c, k) {
-    const cos = Math.max(0.05, Math.cos(c.lat * Math.PI / 180));
-    return ring.map(pt => ({
-      lat: Math.max(-89.9, Math.min(89.9, c.lat + (pt.lat - c.lat) * k)),
-      lng: Math.max(-180, Math.min(180, c.lng + (pt.lng - c.lng) * k))
-    }));
-  }
-
   function build(a, colors) {
     const fill = new Polygon3DElement({
       fillColor: colors.fill,
@@ -1101,35 +1044,30 @@ function addGlobeFillLayer(globe, Polygon3DElement, Polyline3DElement, cfg) {
     });
     fill.outerCoordinates = a.outer;
     if (a.inner.length) fill.innerCoordinates = a.inner;
-    const halos = [];                       // outermost first
-    for (let i = haloCount; i >= 1; i--) {
-      const halo = new Polygon3DElement({
-        fillColor: colors.glow,
+    let glow = null;
+    if (glowWidth > 0) {
+      glow = new Polyline3DElement({
+        strokeColor: colors.glow,
+        strokeWidth: glowWidth,
         altitudeMode: cfg.globeAltitudeMode,
         drawsOccludedSegments: false
       });
-      halo.outerCoordinates = enlarged(a.outer, a, 1 + cfg.glowSpread * i / haloCount);
-      halos.push(halo);
+      glow.path = a.outer.concat([a.outer[0]]);
     }
-    a.parts = { fill, halos };
+    a.parts = { fill, glow };
   }
 
   function attach(a) {
-    for (const h of a.parts.halos) globe.append(h);   // halos first so the fill sits on top
+    if (a.parts.glow) globe.append(a.parts.glow);   // glow first so the fill sits on top
     globe.append(a.parts.fill);
     a.attached = true;
   }
 
   function detach(a) {
     if (!a.attached) return;
-    for (const h of a.parts.halos) h.remove();
+    a.parts.glow?.remove();
     a.parts.fill.remove();
     a.attached = false;
-  }
-
-  function restyle(a, colors) {
-    a.parts.fill.fillColor = colors.fill;
-    for (const h of a.parts.halos) h.fillColor = colors.glow;
   }
 
   function update(force = false) {
@@ -1147,11 +1085,12 @@ function addGlobeFillLayer(globe, Polygon3DElement, Polyline3DElement, cfg) {
       if (!wants(a, cam, cull)) { detach(a); continue; }
       if (!a.attached) {
         if (created >= MAX_NEW_ELEMENTS) { deferred = true; continue; }
-        if (!a.parts) { build(a, colors); created += 1 + haloCount; }
-        else restyle(a, colors);
+        if (!a.parts) { build(a, colors); created += glowWidth > 0 ? 2 : 1; }
+        else { a.parts.fill.fillColor = colors.fill; if (a.parts.glow) a.parts.glow.strokeColor = colors.glow; }
         attach(a);
       } else if (restyleAll) {
-        restyle(a, colors);
+        a.parts.fill.fillColor = colors.fill;
+        if (a.parts.glow) a.parts.glow.strokeColor = colors.glow;
       }
     }
     if (deferred) scheduleUpdate();
