@@ -34,12 +34,16 @@ window.ATLAS_CONFIG = {
       globeMinPieceSize: 3   // globe: skip pieces smaller than this many screen pixels (was 2; higher = lighter)
     },
 
-    // Filled city areas (js/providers/data/ne_50m_urban_areas.json): yellow "city lights",
-    // fill only (add glowOpacity: 0.22 for a glow). Fades out sooner than the lines.
+    // Filled city areas (js/providers/data/ne_50m_urban_areas.json): yellow "city lights".
+    // The glow is a soft halo of enlarged, fainter copies of each area (no outline strokes).
+    // Fades out sooner than the lines.
     urbanAreas: {
       enabled: true,
-      fillOpacity: 0.75,    // baseline fill strength (0-1)
-      fillColor: '#ffeb97',   // default: warm yellow on dark maps, amber on light ones
+      fillOpacity: 0.6,    // baseline fill strength (0-1)
+      glowOpacity: 0.3,    // halo strength right at the city's edge (0 = no glow)
+      glowSpread: 1,       // halo width as a share of each city's own size (1 = up to twice as wide)
+      glowRings: 3,        // halo steps; more = smoother but heavier
+      // fillColor: '#ffcc33',   // default: warm yellow on dark maps, amber on light ones
       // To change when they fade, override any of these (defaults shown):
       // fadeStartZoom: 6.3, fadeEndZoom: 8.8, fadeStartRange: 1000000, fadeEndRange: 300000
     }
