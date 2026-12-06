@@ -137,6 +137,9 @@ const DEFAULT_MAP_ID = '4bb5782c897c37ecf8af0b19';
 
 const LINE_LAYERS = [
   // Subdivisions come from two files that cover different countries, drawn together as one layer.
+  // Filled city areas: drawn underneath the lines, same colour and glow as the coastlines.
+  { key: 'urbanAreas',   files: ['ne_50m_urban_areas.json'], fill: true, fillOpacity: 0.3,
+    dotted: false, strokeScale: 1, glowScale: 1, z: 1 },
   { key: 'subdivisions', files: ['ne_50m_admin_1_states_provinces_lines.json', 'ne_10m_admin_1_states_provinces_lines.json'],
     dotted: false, strokeScale: 0.5, glowScale: 0.5, opacityScale: 0.5, z: 10 },
   { key: 'borders',      files: ['ne_50m_admin_0_boundary_lines_land.json'], dotted: false, strokeScale: 1, glowScale: 1, z: 20 },
@@ -175,6 +178,10 @@ function getLineLayerConfig(config, dark, layer) {
     opacitySteps: c.opacitySteps ?? 4,
     minZoom: c.minZoom ?? null,                 // flat map: hide the layer when zoomed out past this
     globeMaxRange: c.globeMaxRange ?? null,     // globe: hide the layer when further away than this (metres)
+
+    // Filled layers (urban areas)
+    fill: !!layer.fill,
+    fillOpacity: own.fillOpacity ?? layer.fillOpacity ?? 0.3,   // baseline fill opacity, fades with zoom like the lines
 
     // Dotted lines
     dotted: own.dotted ?? layer.dotted,
@@ -495,9 +502,64 @@ function createDottedFlatOverlay(map, maps, cfg) {
   return { load, setOpacity, destroy };
 }
 
+/** Filled polygons with no outline, plus a wide faint outline underneath as the glow. */
+function createFillFlatOverlay(map, maps, cfg) {
+  const fillLayer = new maps.Data({ map });
+  const glowLayer = cfg.glowOpacity > 0 ? new maps.Data({ map }) : null;
+  let loaded = false;
+  let disposed = false;
+  let lastKey = null;
+
+  function setOpacity(factor, force = false) {
+    if (disposed || !loaded) return;
+    const clamped = clamp01(factor);
+    const fillOpacity = Number((cfg.fillOpacity * clamped).toFixed(3));
+    const glowOpacity = glowLayer ? Number((cfg.glowOpacity * clamped).toFixed(3)) : 0;
+    const key = `${fillOpacity}|${glowOpacity}`;
+    if (!force && key === lastKey) return;
+    lastKey = key;
+
+    fillLayer.setStyle({
+      fillColor: cfg.strokeColor,
+      fillOpacity,
+      strokeWeight: 0,
+      clickable: false,
+      visible: clamped > 0,
+      zIndex: cfg.z + 1
+    });
+    if (glowLayer) {
+      glowLayer.setStyle({
+        strokeColor: cfg.glowColor,
+        strokeWeight: cfg.glowWeight,
+        strokeOpacity: glowOpacity,
+        fillOpacity: 0,
+        clickable: false,
+        visible: clamped > 0,
+        zIndex: cfg.z
+      });
+    }
+  }
+
+  function load(geojson) {
+    if (disposed || loaded) return;
+    fillLayer.addGeoJson(geojson);
+    if (glowLayer) glowLayer.addGeoJson(geojson);
+    loaded = true;
+  }
+
+  function destroy() {
+    disposed = true;
+    if (glowLayer) { glowLayer.setMap(null); clearDataLayer(glowLayer); }
+    fillLayer.setMap(null);
+    clearDataLayer(fillLayer);
+  }
+
+  return { load, setOpacity, destroy };
+}
+
 function addFlatLineLayer(map, maps, cfg) {
-  const overlay = cfg.dotted
-    ? createDottedFlatOverlay(map, maps, cfg)
+  const overlay = cfg.fill ? createFillFlatOverlay(map, maps, cfg)
+    : cfg.dotted ? createDottedFlatOverlay(map, maps, cfg)
     : createSolidFlatOverlay(map, maps, cfg);
   let disposed = false;
 
@@ -883,11 +945,195 @@ function addGlobeLineLayer(globe, Polyline3DElement, cfg, dark) {
   };
 }
 
-function addGlobeLineLayers(globe, Polyline3DElement, config, dark) {
+/** Polygons from a GeoJSON file as clean coordinate rings, each with its centre and radius. */
+function extractPolygons(geojson) {
+  const out = [];
+  const ring = coords => {
+    if (!Array.isArray(coords)) return null;
+    const path = [];
+    for (const pt of coords) {
+      if (!Array.isArray(pt)) continue;
+      const [lng, lat] = pt;
+      if (!Number.isFinite(lng) || !Number.isFinite(lat) || Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
+      const prev = path[path.length - 1];
+      if (prev && Math.abs(prev.lat - lat) < 1e-5 && Math.abs(prev.lng - lng) < 1e-5) continue;
+      path.push({ lat, lng });
+    }
+    // GeoJSON rings repeat their first point at the end; Google's don't.
+    while (path.length > 1 && Math.abs(path[0].lat - path[path.length - 1].lat) < 1e-5 &&
+           Math.abs(path[0].lng - path[path.length - 1].lng) < 1e-5) path.pop();
+    for (let i = 1; i < path.length; i++) if (Math.abs(path[i].lng - path[i - 1].lng) > 180) return null;  // crosses the date line
+    return path.length >= 3 ? path : null;
+  };
+  const addPolygon = rings => {
+    if (!Array.isArray(rings) || !rings.length) return;
+    const outer = ring(rings[0]);
+    if (!outer) return;
+    const inner = rings.slice(1).map(ring).filter(Boolean);
+    const c = centerOf(outer);
+    let radiusKm = 0;
+    for (const pt of outer) radiusKm = Math.max(radiusKm, haversineKm(c.lat, c.lng, pt.lat, pt.lng));
+    out.push({ outer, inner, lat: c.lat, lng: c.lng, radiusKm, parts: null, attached: false });
+  };
+  const visit = geom => {
+    if (!geom) return;
+    if (geom.type === 'Polygon') addPolygon(geom.coordinates);
+    else if (geom.type === 'MultiPolygon' && Array.isArray(geom.coordinates)) geom.coordinates.forEach(addPolygon);
+    else if (geom.type === 'GeometryCollection' && Array.isArray(geom.geometries)) geom.geometries.forEach(visit);
+  };
+  if (geojson?.type === 'FeatureCollection' && Array.isArray(geojson.features)) geojson.features.forEach(f => visit(f?.geometry));
+  else if (geojson?.type === 'Feature') visit(geojson.geometry);
+  else visit(geojson);
+  return out;
+}
+
+/** Filled areas on the globe (Polygon3DElement) with an outline-glow underneath. Same culling idea as the lines. */
+function addGlobeFillLayer(globe, Polygon3DElement, Polyline3DElement, cfg) {
+  const rgbFill = toRgbHex(cfg.strokeColor);
+  const rgbGlow = toRgbHex(cfg.glowColor, rgbFill);
+  const glowWidth = cfg.glowOpacity > 0 ? cfg.glowWeight * cfg.globeWidthScale : 0;
+  const MAX_NEW_ELEMENTS = 400;
+
+  let areas = [];
+  let disposed = false;
+  let ready = false;
+  let updateRafId = null;
+  let lastStep = null;
+
+  const colorsFor = range => {
+    const hidden = cfg.globeMaxRange != null && range > cfg.globeMaxRange;
+    const step = hidden ? 0 : computeFadeFactor(range, cfg.fadeStartRange, cfg.fadeEndRange, true, cfg.opacitySteps);
+    return {
+      step,
+      fill: withAlphaHex(rgbFill, step * cfg.fillOpacity),
+      glow: withAlphaHex(rgbGlow, Math.min(0.9, step * cfg.glowOpacity * cfg.globeGlowBoost))
+    };
+  };
+
+  function readCamera() {
+    const c = globe.center;
+    return { range: globe.range ?? 20000000, lat: c?.lat ?? 0, lng: c?.lng ?? 0, tilt: globe.tilt ?? 0 };
+  }
+
+  function cullingFor(cam) {
+    const far = cam.range >= cfg.globeCullAboveRange;
+    const on = cfg.globeCulling && (!far || cam.tilt < 15);
+    const rangeKm = cam.range / 1000;
+    const horizonKm = EARTH_KM * Math.acos(EARTH_KM / (EARTH_KM + rangeKm));
+    const radius = on ? Math.min(horizonKm, rangeKm * 2.5 + 300) * (far ? 1.1 : 1) : Infinity;
+    const kmPerPx = (2 * rangeKm * HALF_FOV_TAN) / Math.max(200, globe.clientHeight || 800);
+    return { on, radius, minDiameterKm: cfg.globeMinPieceSize * kmPerPx };
+  }
+
+  function wants(a, cam, cull) {
+    if (a.radiusKm * 2 < cull.minDiameterKm * (a.attached ? 0.8 : 1)) return false;
+    if (!cull.on) return true;
+    const gap = haversineKm(cam.lat, cam.lng, a.lat, a.lng) - a.radiusKm;
+    return gap <= (a.attached ? cull.radius * 1.25 : cull.radius);
+  }
+
+  function build(a, colors) {
+    const fill = new Polygon3DElement({
+      fillColor: colors.fill,
+      altitudeMode: cfg.globeAltitudeMode,
+      drawsOccludedSegments: false
+    });
+    fill.outerCoordinates = a.outer;
+    if (a.inner.length) fill.innerCoordinates = a.inner;
+    let glow = null;
+    if (glowWidth > 0) {
+      glow = new Polyline3DElement({
+        strokeColor: colors.glow,
+        strokeWidth: glowWidth,
+        altitudeMode: cfg.globeAltitudeMode,
+        drawsOccludedSegments: false
+      });
+      glow.path = a.outer.concat([a.outer[0]]);
+    }
+    a.parts = { fill, glow };
+  }
+
+  function attach(a) {
+    if (a.parts.glow) globe.append(a.parts.glow);   // glow first so the fill sits on top
+    globe.append(a.parts.fill);
+    a.attached = true;
+  }
+
+  function detach(a) {
+    if (!a.attached) return;
+    a.parts.glow?.remove();
+    a.parts.fill.remove();
+    a.attached = false;
+  }
+
+  function update(force = false) {
+    if (disposed || !ready) return;
+    const cam = readCamera();
+    const colors = colorsFor(cam.range);
+    const restyleAll = force || colors.step !== lastStep;
+    lastStep = colors.step;
+    if (colors.step === 0) { areas.forEach(detach); return; }
+
+    const cull = cullingFor(cam);
+    let created = 0;
+    let deferred = false;
+    for (const a of areas) {
+      if (!wants(a, cam, cull)) { detach(a); continue; }
+      if (!a.attached) {
+        if (created >= MAX_NEW_ELEMENTS) { deferred = true; continue; }
+        if (!a.parts) { build(a, colors); created += glowWidth > 0 ? 2 : 1; }
+        else { a.parts.fill.fillColor = colors.fill; if (a.parts.glow) a.parts.glow.strokeColor = colors.glow; }
+        attach(a);
+      } else if (restyleAll) {
+        a.parts.fill.fillColor = colors.fill;
+        if (a.parts.glow) a.parts.glow.strokeColor = colors.glow;
+      }
+    }
+    if (deferred) scheduleUpdate();
+  }
+
+  function scheduleUpdate() {
+    if (disposed || !ready || updateRafId !== null) return;
+    updateRafId = requestAnimationFrame(() => { updateRafId = null; update(false); });
+  }
+
+  fetchLineData(cfg.urls)
+    .then(geojson => {
+      if (disposed) return;
+      areas = extractPolygons(geojson);
+      ready = true;
+      update(true);
+    })
+    .catch(err => {
+      if (!disposed) console.warn(`[${cfg.key}:globe] Failed to load areas from "${cfg.urls.join('", "')}":`, err);
+    });
+
+  const onCameraChange = () => scheduleUpdate();
+  const cameraEvents = ['gmp-rangechange', 'gmp-centerchange', 'gmp-animationend'];
+  for (const name of cameraEvents) globe.addEventListener(name, onCameraChange);
+  const pollId = setInterval(scheduleUpdate, 300);
+
+  return () => {
+    disposed = true;
+    if (updateRafId !== null) cancelAnimationFrame(updateRafId);
+    clearInterval(pollId);
+    for (const name of cameraEvents) globe.removeEventListener(name, onCameraChange);
+    for (const a of areas) detach(a);
+    areas = [];
+  };
+}
+
+function addGlobeLineLayers(globe, Polyline3DElement, config, dark, Polygon3DElement) {
   const cleanups = [];
   for (const layer of LINE_LAYERS) {
     const cfg = getLineLayerConfig(config, dark, layer);
-    if (cfg.enabled) cleanups.push(addGlobeLineLayer(globe, Polyline3DElement, cfg, dark));
+    if (!cfg.enabled) continue;
+    if (cfg.fill) {
+      if (Polygon3DElement) cleanups.push(addGlobeFillLayer(globe, Polygon3DElement, Polyline3DElement, cfg));
+      else console.warn(`[${cfg.key}] This version of the Google 3D map has no Polygon3DElement; skipping the layer.`);
+    } else {
+      cleanups.push(addGlobeLineLayer(globe, Polyline3DElement, cfg, dark));
+    }
   }
   return () => cleanups.forEach(fn => fn());
 }
@@ -962,7 +1208,7 @@ async function createFlat(container, maps, { points, config, dark, onSelect, onM
 
 /* ---------- 3D globe ---------- */
 async function createGlobe(container, maps, { points, config, dark, onSelect, onMapClick }) {
-  const { Map3DElement, Marker3DInteractiveElement, Polyline3DElement } = await maps.importLibrary('maps3d');
+  const { Map3DElement, Marker3DInteractiveElement, Polyline3DElement, Polygon3DElement } = await maps.importLibrary('maps3d');
   const { PinElement } = await maps.importLibrary('marker');
 
   const start = centerOf(points);
@@ -976,7 +1222,7 @@ async function createGlobe(container, maps, { points, config, dark, onSelect, on
   });
   container.appendChild(globe);
 
-  const cleanupLines = addGlobeLineLayers(globe, Polyline3DElement, config, dark);
+  const cleanupLines = addGlobeLineLayers(globe, Polyline3DElement, config, dark, Polygon3DElement);
 
   const byId = new Map();
   for (const p of points) {
