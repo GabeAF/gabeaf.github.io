@@ -38,7 +38,7 @@ window.ATLAS_CONFIG = {
     // fade as the coastlines, fill only (add glowOpacity: 0.22 for a glow); the fill strength is its own.
     urbanAreas: {
       enabled: true,
-      fillOpacity: 0.3     // baseline fill strength (0-1); fades out with zoom like the lines
+      fillOpacity: 0.6     // baseline fill strength (0-1); fades out with zoom like the lines
     }
   }
 };
