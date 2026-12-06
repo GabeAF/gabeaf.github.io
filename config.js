@@ -34,11 +34,14 @@ window.ATLAS_CONFIG = {
       globeMinPieceSize: 3   // globe: skip pieces smaller than this many screen pixels (was 2; higher = lighter)
     },
 
-    // Filled city areas (js/providers/data/ne_50m_urban_areas.json). Same colour and
-    // fade as the coastlines, fill only (add glowOpacity: 0.22 for a glow); the fill strength is its own.
+    // Filled city areas (js/providers/data/ne_50m_urban_areas.json): yellow "city lights",
+    // fill only (add glowOpacity: 0.22 for a glow). Fades out sooner than the lines.
     urbanAreas: {
       enabled: true,
-      fillOpacity: 0.6     // baseline fill strength (0-1); fades out with zoom like the lines
+      fillOpacity: 0.6,    // baseline fill strength (0-1)
+      // fillColor: '#ffcc33',   // default: warm yellow on dark maps, amber on light ones
+      // To change when they fade, override any of these (defaults shown):
+      // fadeStartZoom: 6.3, fadeEndZoom: 8.8, fadeStartRange: 1000000, fadeEndRange: 300000
     }
   }
 };
