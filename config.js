@@ -18,7 +18,21 @@ window.ATLAS_CONFIG = {
   // Google Maps (Maps JavaScript API). Flat map and 3D globe.
   google: {
     apiKey: 'AIzaSyCv6Q_IqkANMP76jkok0JhNqsoVrikz70A',          // API key, restricted to your domain
-    mapId: '4bb5782c897c37ecf8af0b19',   // custom map style, used by both the flat map and the globe
+
+    // Map styles, switchable from the buttons on the map. Each has its own Map ID.
+    //   id        short name used in the address bar (?style=defcon) and saved preference
+    //   name      label on the button
+    //   mapId     Map ID from Google Cloud Console ('DEMO_MAP_ID' = Google's default look)
+    //   scheme    'dark' or 'light' locks the style (and hides Google's own mode/type controls),
+    //             'auto' follows the visitor's system and keeps Google's dark/light control
+    //   overlays  true = coastlines, borders, state lines and city lights; false = plain Google map
+    //   mapOptions  (optional) extra Google map settings for this style, e.g. { mapTypeControl: true }
+    styles: [
+      { id: 'defcon',  name: 'DEFCON',  mapId: '4bb5782c897c37ecf8af0b19', scheme: 'dark', overlays: true },
+      { id: 'default', name: 'Default', mapId: 'DEMO_MAP_ID',              scheme: 'auto', overlays: false }
+    ],
+    defaultStyle: 'defcon',
+
     globeMode: 'ROADMAP', // globe look: 'ROADMAP' | 'HYBRID' | 'SATELLITE'
 
     // Line settings below are shared by coastlines, borders and subdivisions.
