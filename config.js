@@ -34,8 +34,8 @@ window.ATLAS_CONFIG = {
       globeMinPieceSize: 3   // globe: skip pieces smaller than this many screen pixels (was 2; higher = lighter)
     },
 
-    // Filled city areas (js/providers/data/ne_50m_urban_areas.json). Same colour, glow and
-    // fade as the coastlines; only the fill strength is its own.
+    // Filled city areas (js/providers/data/ne_50m_urban_areas.json). Same colour and
+    // fade as the coastlines, fill only (add glowOpacity: 0.22 for a glow); the fill strength is its own.
     urbanAreas: {
       enabled: true,
       fillOpacity: 0.3     // baseline fill strength (0-1); fades out with zoom like the lines
