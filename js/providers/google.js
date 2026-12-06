@@ -139,6 +139,9 @@ const LINE_LAYERS = [
   // Subdivisions come from two files that cover different countries, drawn together as one layer.
   // Filled city areas: drawn underneath the lines, same colour as the coastlines (no glow; set urbanAreas.glowOpacity to add one).
   { key: 'urbanAreas',   files: ['ne_50m_urban_areas.json'], fill: true, fillOpacity: 0.3, glowOpacity: 0,   // fill only, no glow
+    // City-light yellow, and gone sooner than the lines (coastlines fade over zoom 7.8-10.8 / 600-140 km).
+    fillColors: { dark: '#ffcc33', light: '#e69500' },
+    fade: { fadeStartZoom: 6.3, fadeEndZoom: 8.8, fadeStartRange: 1000000, fadeEndRange: 300000 },
     dotted: false, strokeScale: 1, glowScale: 1, z: 1 },
   { key: 'subdivisions', files: ['ne_50m_admin_1_states_provinces_lines.json', 'ne_10m_admin_1_states_provinces_lines.json'],
     dotted: false, strokeScale: 0.5, glowScale: 0.5, opacityScale: 0.5, z: 10 },
@@ -171,16 +174,17 @@ function getLineLayerConfig(config, dark, layer) {
     z: layer.z,
     enabled: own.enabled !== false,
     urls: toUrlList(own.url || own.midZoomUrl || own.urls?.mid) ?? layer.files.map(dataUrl),
-    fadeStartZoom: c.fadeStartZoom ?? 7.8,
-    fadeEndZoom: c.fadeEndZoom ?? 10.8,
-    fadeStartRange: c.fadeStartRange ?? 600000,
-    fadeEndRange: c.fadeEndRange ?? 140000,
+    fadeStartZoom: own.fadeStartZoom ?? layer.fade?.fadeStartZoom ?? c.fadeStartZoom ?? 7.8,
+    fadeEndZoom: own.fadeEndZoom ?? layer.fade?.fadeEndZoom ?? c.fadeEndZoom ?? 10.8,
+    fadeStartRange: own.fadeStartRange ?? layer.fade?.fadeStartRange ?? c.fadeStartRange ?? 600000,
+    fadeEndRange: own.fadeEndRange ?? layer.fade?.fadeEndRange ?? c.fadeEndRange ?? 140000,
     opacitySteps: c.opacitySteps ?? 4,
     minZoom: c.minZoom ?? null,                 // flat map: hide the layer when zoomed out past this
     globeMaxRange: c.globeMaxRange ?? null,     // globe: hide the layer when further away than this (metres)
 
     // Filled layers (urban areas)
     fill: !!layer.fill,
+    fillColor: own.fillColor || (layer.fillColors ? (dark ? layer.fillColors.dark : layer.fillColors.light) : strokeColor),
     fillOpacity: own.fillOpacity ?? layer.fillOpacity ?? 0.3,   // baseline fill opacity, fades with zoom like the lines
 
     // Dotted lines
@@ -520,7 +524,7 @@ function createFillFlatOverlay(map, maps, cfg) {
     lastKey = key;
 
     fillLayer.setStyle({
-      fillColor: cfg.strokeColor,
+      fillColor: cfg.fillColor,
       fillOpacity,
       strokeWeight: 0,
       clickable: false,
@@ -989,7 +993,7 @@ function extractPolygons(geojson) {
 
 /** Filled areas on the globe (Polygon3DElement) with an outline-glow underneath. Same culling idea as the lines. */
 function addGlobeFillLayer(globe, Polygon3DElement, Polyline3DElement, cfg) {
-  const rgbFill = toRgbHex(cfg.strokeColor);
+  const rgbFill = toRgbHex(cfg.fillColor);
   const rgbGlow = toRgbHex(cfg.glowColor, rgbFill);
   const glowWidth = cfg.glowOpacity > 0 ? cfg.glowWeight * cfg.globeWidthScale : 0;
   const MAX_NEW_ELEMENTS = 400;
