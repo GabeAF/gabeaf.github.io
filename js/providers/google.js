@@ -137,8 +137,8 @@ const DEFAULT_MAP_ID = '4bb5782c897c37ecf8af0b19';
 
 const LINE_LAYERS = [
   // Subdivisions come from two files that cover different countries, drawn together as one layer.
-  // Filled city areas: drawn underneath the lines, same colour and glow as the coastlines.
-  { key: 'urbanAreas',   files: ['ne_50m_urban_areas.json'], fill: true, fillOpacity: 0.3,
+  // Filled city areas: drawn underneath the lines, same colour as the coastlines (no glow; set urbanAreas.glowOpacity to add one).
+  { key: 'urbanAreas',   files: ['ne_50m_urban_areas.json'], fill: true, fillOpacity: 0.3, glowOpacity: 0,   // fill only, no glow
     dotted: false, strokeScale: 1, glowScale: 1, z: 1 },
   { key: 'subdivisions', files: ['ne_50m_admin_1_states_provinces_lines.json', 'ne_10m_admin_1_states_provinces_lines.json'],
     dotted: false, strokeScale: 0.5, glowScale: 0.5, opacityScale: 0.5, z: 10 },
@@ -210,7 +210,7 @@ function getLineLayerConfig(config, dark, layer) {
     strokeOpacity: (c.strokeOpacity ?? 0.95) * opacityScale,
     glowColor: c.glowColor || strokeColor,
     glowWeight,
-    glowOpacity: (c.glowOpacity ?? (dark ? 0.22 : 0.14)) * opacityScale
+    glowOpacity: (own.glowOpacity ?? layer.glowOpacity ?? c.glowOpacity ?? (dark ? 0.22 : 0.14)) * opacityScale
   };
 }
 
