@@ -19,6 +19,14 @@ const cfg = {
 };
 cfg.google.apiKey = String(cfg.google.apiKey || '').trim();
 
+/* ---------- Map styles (config.js: google.styles) ---------- */
+// Falls back to a single style built from the old google.mapId setting.
+const styles = (Array.isArray(cfg.google.styles) ? cfg.google.styles : [])
+  .filter(s => s && s.id && s.mapId)
+  .map(s => ({ overlays: true, scheme: 'auto', name: s.id, ...s, id: String(s.id) }));
+if (!styles.length) styles.push({ id: 'default', name: 'Default', mapId: cfg.google.mapId || 'DEMO_MAP_ID', scheme: 'auto', overlays: true });
+const styleById = new Map(styles.map(s => [s.id, s]));
+
 async function loadConfig() {
   let syntaxError = null;
   const onError = e => {
@@ -57,6 +65,7 @@ const params = new URLSearchParams(location.search);
 const state = {
   provider: params.get('provider') || pref('provider') || cfg.defaultProvider,
   view: params.get('view') || pref('view') || cfg.defaultView,
+  style: [params.get('style'), pref('style'), cfg.google.defaultStyle, styles[0].id].find(id => styleById.has(id)),
   selectedId: null,
   picking: false
 };
@@ -238,6 +247,23 @@ document.querySelectorAll('[data-provider]').forEach(b => {
   });
 });
 
+/* ---------- Style switcher ---------- */
+const styleSeg = $('style-seg');
+if (styles.length > 1) {
+  for (const s of styles) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.style = s.id;
+    b.textContent = s.name;
+    b.title = s.scheme === 'dark' ? 'Dark only' : s.scheme === 'light' ? 'Light only' : 'Follows your system, with Google\'s dark/light control';
+    b.addEventListener('click', () => {
+      if (state.style === s.id) return;
+      state.style = s.id; savePref('style', s.id); activate();
+    });
+    styleSeg.appendChild(b);
+  }
+}
+
 function usable(key) {
   const p = PROVIDERS[key];
   return p && !failed.has(key) && !p.missing(cfg) && p.views.includes(state.view);
@@ -261,6 +287,10 @@ function updateButtons() {
     b.setAttribute('aria-pressed', String(b.dataset.view === state.view)));
   document.querySelectorAll('[data-provider]').forEach(b =>
     b.setAttribute('aria-pressed', String(b.dataset.provider === activeProvider)));
+  // Styles are Google Map IDs, so the switcher only shows while Google is on screen.
+  styleSeg.hidden = !(styles.length > 1 && activeProvider === 'google');
+  styleSeg.querySelectorAll('button').forEach(b =>
+    b.setAttribute('aria-pressed', String(b.dataset.style === state.style)));
 }
 
 async function activate(extraNote) {
@@ -280,13 +310,15 @@ async function activate(extraNote) {
   mapEl.appendChild(container);
   notice(`Loading ${PROVIDERS[key].label}…`, { persist: true });
 
+  const style = styleById.get(state.style);
   try {
     const mod = await PROVIDERS[key].load();
     const a = await mod.create(container, {
       view: state.view,
       points,
       config: cfg,
-      dark: prefersDark(),
+      style,
+      dark: style.scheme === 'dark' ? true : style.scheme === 'light' ? false : prefersDark(),
       onSelect: id => selectPlace(id),
       onMapClick,
       onError: msg => {
