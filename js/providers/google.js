@@ -132,10 +132,13 @@ const dataUrl = file => new URL(`./data/${file}`, import.meta.url).href;
  * coastline colour or fade changes the others too unless a layer overrides it.
  * `strokeScale` / `glowScale` multiply the inherited line and glow widths.
  */
+// Custom map style (Google Maps Platform). Used for the flat map and the globe unless config.js sets google.mapId.
+const DEFAULT_MAP_ID = '4bb5782c897c37ecf8af0b19';
+
 const LINE_LAYERS = [
   // Subdivisions come from two files that cover different countries, drawn together as one layer.
   { key: 'subdivisions', files: ['ne_50m_admin_1_states_provinces_lines.json', 'ne_10m_admin_1_states_provinces_lines.json'],
-    dotted: false, strokeScale: 0.5, glowScale: 0.5, z: 10 },
+    dotted: false, strokeScale: 0.5, glowScale: 0.5, opacityScale: 0.5, z: 10 },
   { key: 'borders',      files: ['ne_50m_admin_0_boundary_lines_land.json'], dotted: false, strokeScale: 1, glowScale: 1, z: 20 },
   { key: 'coastlines',   files: ['ne_50m_coastline.geojson'],               dotted: false, strokeScale: 1, glowScale: 1, z: 30 }
 ];
@@ -157,6 +160,8 @@ function getLineLayerConfig(config, dark, layer) {
   // An explicit weight on the layer wins; otherwise it is the coastline weight times the layer's scale.
   const baseStrokeWeight = own.strokeWeight ?? sharedStroke * (own.strokeScale ?? layer.strokeScale);
   const glowWeight = own.glowWeight ?? sharedGlow * (own.glowScale ?? layer.glowScale);
+
+  const opacityScale = own.opacityScale ?? layer.opacityScale ?? 1;
 
   return {
     key: layer.key,
@@ -194,10 +199,11 @@ function getLineLayerConfig(config, dark, layer) {
 
     strokeColor,
     baseStrokeWeight,
-    strokeOpacity: c.strokeOpacity ?? 0.95,
+    // opacityScale dims the whole layer (core and glow) relative to the coastlines; it still fades with zoom.
+    strokeOpacity: (c.strokeOpacity ?? 0.95) * opacityScale,
     glowColor: c.glowColor || strokeColor,
     glowWeight,
-    glowOpacity: c.glowOpacity ?? (dark ? 0.22 : 0.14)
+    glowOpacity: (c.glowOpacity ?? (dark ? 0.22 : 0.14)) * opacityScale
   };
 }
 
@@ -900,7 +906,7 @@ async function createFlat(container, maps, { points, config, dark, onSelect, onM
   const map = new Map(container, {
     center: { lat: 20, lng: 0 },
     zoom: 2,
-    mapId: config.google.mapId || 'DEMO_MAP_ID',
+    mapId: config.google.mapId || DEFAULT_MAP_ID,
     colorScheme: dark ? 'DARK' : 'LIGHT',
     gestureHandling: 'greedy',
     streetViewControl: false,
@@ -965,6 +971,7 @@ async function createGlobe(container, maps, { points, config, dark, onSelect, on
     range: 20000000,
     tilt: 0,
     heading: 0,
+    mapId: config.google.mapId || DEFAULT_MAP_ID,
     mode: config.google.globeMode || 'ROADMAP'
   });
   container.appendChild(globe);
