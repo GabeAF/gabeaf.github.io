@@ -136,13 +136,13 @@ const dataUrl = file => new URL(`./data/${file}`, import.meta.url).href;
 const DEFAULT_MAP_ID = '4bb5782c897c37ecf8af0b19';
 
 const LINE_LAYERS = [
-  // Subdivisions come from two files that cover different countries, drawn together as one layer.
   // Filled city areas: drawn underneath the lines, same colour as the coastlines (no glow; set urbanAreas.glowOpacity to add one).
   { key: 'urbanAreas',   files: ['ne_50m_urban_areas.json'], fill: true, fillOpacity: 0.3, glowOpacity: 0,   // fill only, no glow
     // City-light yellow, and gone sooner than the lines (coastlines fade over zoom 7.8-10.8 / 600-140 km).
     fillColors: { dark: '#ffcc33', light: '#e69500' },
     fade: { fadeStartZoom: 6.3, fadeEndZoom: 8.8, fadeStartRange: 1000000, fadeEndRange: 300000 },
     dotted: false, strokeScale: 1, glowScale: 1, z: 1 },
+  // Subdivisions come from two files that cover different countries, drawn together as one layer.
   { key: 'subdivisions', files: ['ne_50m_admin_1_states_provinces_lines.json', 'ne_10m_admin_1_states_provinces_lines.json'],
     dotted: false, strokeScale: 0.5, glowScale: 0.5, opacityScale: 0.5, z: 10 },
   { key: 'borders',      files: ['ne_50m_admin_0_boundary_lines_land.json'], dotted: false, strokeScale: 1, glowScale: 1, z: 20 },
@@ -1142,6 +1142,17 @@ function addGlobeLineLayers(globe, Polyline3DElement, config, dark, Polygon3DEle
   return () => cleanups.forEach(fn => fn());
 }
 
+/**
+ * The map style to draw: the one app.js picked, or one built from the old google.mapId setting.
+ * `dark` is the final light/dark choice; `locked` means the style is dark-only or light-only.
+ */
+function resolveStyle(config, style, systemDark) {
+  const s = style || { id: 'default', name: 'Default', mapId: config.google.mapId || DEFAULT_MAP_ID, scheme: 'auto', overlays: true };
+  const locked = s.scheme === 'dark' || s.scheme === 'light';
+  const dark = locked ? s.scheme === 'dark' : !!systemDark;
+  return { ...s, locked, dark, mapId: s.mapId || DEFAULT_MAP_ID, overlays: s.overlays !== false };
+}
+
 export async function create(container, opts) {
   reportError = opts.onError;
   const maps = await loadGoogle(opts.config.google.apiKey);
@@ -1149,22 +1160,27 @@ export async function create(container, opts) {
 }
 
 /* ---------- Flat map ---------- */
-async function createFlat(container, maps, { points, config, dark, onSelect, onMapClick }) {
+async function createFlat(container, maps, { points, config, dark: systemDark, style: styleOpt, onSelect, onMapClick }) {
+  const style = resolveStyle(config, styleOpt, systemDark);
+  const dark = style.dark;
   const { Map } = await maps.importLibrary('maps');
   const { AdvancedMarkerElement, PinElement } = await maps.importLibrary('marker');
 
   const map = new Map(container, {
     center: { lat: 20, lng: 0 },
     zoom: 2,
-    mapId: config.google.mapId || DEFAULT_MAP_ID,
+    mapId: style.mapId,
     colorScheme: dark ? 'DARK' : 'LIGHT',
     gestureHandling: 'greedy',
     streetViewControl: false,
     fullscreenControl: false,
-    mapTypeControlOptions: { position: maps.ControlPosition.TOP_RIGHT }
+    mapTypeControlOptions: { position: maps.ControlPosition.TOP_RIGHT },
+    // Dark-only / light-only styles: hide Google's map-type menu, where the mode switch lives.
+    ...(style.locked ? { mapTypeControl: false } : {}),
+    ...(style.mapOptions || {})
   });
 
-  const cleanupLines = addFlatLineLayers(map, maps, config, dark);
+  const cleanupLines = style.overlays ? addFlatLineLayers(map, maps, config, dark) : () => {};
 
   const byId = new globalThis.Map();
   for (const p of points) {
@@ -1211,7 +1227,9 @@ async function createFlat(container, maps, { points, config, dark, onSelect, onM
 }
 
 /* ---------- 3D globe ---------- */
-async function createGlobe(container, maps, { points, config, dark, onSelect, onMapClick }) {
+async function createGlobe(container, maps, { points, config, dark: systemDark, style: styleOpt, onSelect, onMapClick }) {
+  const style = resolveStyle(config, styleOpt, systemDark);
+  const dark = style.dark;
   const { Map3DElement, Marker3DInteractiveElement, Polyline3DElement, Polygon3DElement } = await maps.importLibrary('maps3d');
   const { PinElement } = await maps.importLibrary('marker');
 
@@ -1221,12 +1239,14 @@ async function createGlobe(container, maps, { points, config, dark, onSelect, on
     range: 20000000,
     tilt: 0,
     heading: 0,
-    mapId: config.google.mapId || DEFAULT_MAP_ID,
+    // Google's own demo ID isn't needed on the globe; leaving it out gives the default look.
+    ...(style.mapId && style.mapId !== 'DEMO_MAP_ID' ? { mapId: style.mapId } : {}),
+    colorScheme: dark ? 'DARK' : 'LIGHT',
     mode: config.google.globeMode || 'ROADMAP'
   });
   container.appendChild(globe);
 
-  const cleanupLines = addGlobeLineLayers(globe, Polyline3DElement, config, dark, Polygon3DElement);
+  const cleanupLines = style.overlays ? addGlobeLineLayers(globe, Polyline3DElement, config, dark, Polygon3DElement) : () => {};
 
   const byId = new Map();
   for (const p of points) {
