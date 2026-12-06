@@ -1,4 +1,3 @@
-import { PROVIDERS, FALLBACK_ORDER } from './providers/index.js';
 import { escapeHtml, safeUrl, slugify, wrapLng, prefersDark, loadScript } from './util.js';
 
 // Colors assigned to categories in alphabetical order.
@@ -12,7 +11,6 @@ const configProblem = await loadConfig();
 const userCfg = window.ATLAS_CONFIG || {};
 const cfg = {
   title: 'World Atlas',
-  defaultProvider: 'google',
   defaultView: 'globe',
   ...userCfg,
   google: { ...(userCfg.google || {}) }
@@ -63,17 +61,14 @@ $('site-title').textContent = cfg.title;
 /* ---------- State ---------- */
 const params = new URLSearchParams(location.search);
 const state = {
-  provider: params.get('provider') || pref('provider') || cfg.defaultProvider,
   view: params.get('view') || pref('view') || cfg.defaultView,
   style: [params.get('style'), pref('style'), cfg.google.defaultStyle, styles[0].id].find(id => styleById.has(id)),
   selectedId: null,
   picking: false
 };
-if (!PROVIDERS[state.provider]) state.provider = FALLBACK_ORDER[0];
 if (!['map', 'globe'].includes(state.view)) state.view = 'globe';
 
-const failed = new Set();     // providers that errored this session
-let adapter = null, activeProvider = null, switchSeq = 0;
+let adapter = null, switchSeq = 0;
 
 /* ---------- Load data ---------- */
 let raw;
@@ -231,21 +226,11 @@ function notice(msg, { error = false, persist = false } = {}) {
 }
 function hideNotice() { clearTimeout(noticeTimer); noticeEl.hidden = true; }
 
-/* ---------- Provider / view switching ---------- */
+/* ---------- View / style switching ---------- */
 document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => {
   if (state.view === b.dataset.view) return;
   state.view = b.dataset.view; savePref('view', state.view); activate();
 }));
-document.querySelectorAll('[data-provider]').forEach(b => {
-  const missing = PROVIDERS[b.dataset.provider]?.missing(cfg);
-  if (missing) { b.disabled = true; b.title = missing; }
-  b.addEventListener('click', () => {
-    if (state.provider === b.dataset.provider && activeProvider === state.provider) return;
-    state.provider = b.dataset.provider; savePref('provider', state.provider);
-    failed.delete(state.provider);    // let the person retry a source that failed earlier
-    activate();
-  });
-});
 
 /* ---------- Style switcher ---------- */
 const styleSeg = $('style-seg');
@@ -264,55 +249,35 @@ if (styles.length > 1) {
   }
 }
 
-function usable(key) {
-  const p = PROVIDERS[key];
-  return p && !failed.has(key) && !p.missing(cfg) && p.views.includes(state.view);
-}
-
-/** Pick the provider to show, plus an explanation if it isn't the one requested. */
-function resolveProvider() {
-  const want = state.provider;
-  if (usable(want)) return { key: want };
-  const p = PROVIDERS[want];
-  // A failed load already explains itself in the message passed to activate().
-  const reason = failed.has(want) ? null : (p.missing(cfg) || `${p.label} doesn't offer this view`);
-  const key = FALLBACK_ORDER.find(k => k !== want && usable(k));
-  if (!key) return { key, note: reason || 'No other map source is available.' };
-  const label = PROVIDERS[key].label;
-  return { key, note: reason ? `${reason}, so you're seeing ${label}.` : `Showing ${label} instead.` };
-}
-
 function updateButtons() {
   document.querySelectorAll('[data-view]').forEach(b =>
     b.setAttribute('aria-pressed', String(b.dataset.view === state.view)));
-  document.querySelectorAll('[data-provider]').forEach(b =>
-    b.setAttribute('aria-pressed', String(b.dataset.provider === activeProvider)));
-  // Styles are Google Map IDs, so the switcher only shows while Google is on screen.
-  styleSeg.hidden = !(styles.length > 1 && activeProvider === 'google');
+  styleSeg.hidden = styles.length < 2;
   styleSeg.querySelectorAll('button').forEach(b =>
     b.setAttribute('aria-pressed', String(b.dataset.style === state.style)));
 }
 
 async function activate(extraNote) {
   const seq = ++switchSeq;
-  const { key, note } = resolveProvider();
-  const message = [extraNote, note].filter(Boolean).join(' ');
+  const style = styleById.get(state.style);
 
   if (adapter) { try { adapter.destroy(); } catch (e) { console.warn(e); } adapter = null; }
   mapEl.replaceChildren();
-  activeProvider = key || null;
+  document.body.classList.toggle('grid', Boolean(style.grid));   // HUD grid overlay: only on styles that ask for it
   updateButtons();
 
-  if (!key) { notice(message || 'No map source is available.', { error: true, persist: true }); return; }
+  if (!cfg.google.apiKey) {
+    notice([extraNote, 'No Google Maps API key in config.js yet.'].filter(Boolean).join(' '), { error: true, persist: true });
+    return;
+  }
 
   const container = document.createElement('div');
-  container.className = `map-canvas provider-${key} view-${state.view}`;
+  container.className = `map-canvas view-${state.view}`;
   mapEl.appendChild(container);
-  notice(`Loading ${PROVIDERS[key].label}…`, { persist: true });
+  notice('Loading Google Maps…', { persist: true });
 
-  const style = styleById.get(state.style);
   try {
-    const mod = await PROVIDERS[key].load();
+    const mod = await import('./providers/google.js');
     const a = await mod.create(container, {
       view: state.view,
       points,
@@ -321,11 +286,7 @@ async function activate(extraNote) {
       dark: style.scheme === 'dark' ? true : style.scheme === 'light' ? false : prefersDark(),
       onSelect: id => selectPlace(id),
       onMapClick,
-      onError: msg => {
-        if (seq !== switchSeq) return;
-        failed.add(key);
-        activate(msg);
-      }
+      onError: msg => { if (seq === switchSeq) notice(msg, { error: true, persist: true }); }
     });
     if (seq !== switchSeq) { a.destroy(); return; }   // the person switched again meanwhile
     adapter = a;
@@ -333,13 +294,12 @@ async function activate(extraNote) {
     adapter.setVisible(new Set(visible.map(p => p.id)));
     if (state.selectedId) adapter.focus(state.selectedId);
     else adapter.fitAll(visible.length ? visible : points);
-    message ? notice(message, { error: Boolean(extraNote) }) : hideNotice();
+    extraNote ? notice(extraNote, { error: true }) : hideNotice();
   } catch (err) {
     if (seq !== switchSeq) return;
     console.error(err);
-    failed.add(key);
     container.remove();
-    activate(`${PROVIDERS[key].label} couldn't load (${err.message}).`);
+    notice(`Google Maps couldn't load (${err.message}).`, { error: true, persist: true });
   }
 }
 
