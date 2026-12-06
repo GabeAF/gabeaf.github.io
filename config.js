@@ -53,7 +53,7 @@ window.ATLAS_CONFIG = {
     urbanAreas: {
       enabled: true,
       fillOpacity: 0.6,    // baseline fill strength (0-1)
-      fillColor: '#ffeb97',   // default: warm yellow on dark maps, amber on light ones
+      fillColor: '#fff471',   // default: warm yellow on dark maps, amber on light ones
       // To change when they fade, override any of these (defaults shown):
       // fadeStartZoom: 6.3, fadeEndZoom: 8.8, fadeStartRange: 1000000, fadeEndRange: 300000
     }
