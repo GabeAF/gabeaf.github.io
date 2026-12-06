@@ -309,3 +309,5 @@ button { font: inherit; }
   .notice { top: 100px; }
   .card { left: 12px; right: 12px; width: auto; bottom: 28px; max-height: 50%; }
 }
+/* Controls hidden through the `hidden` attribute (e.g. the style switcher on OpenStreetMap). */
+.seg[hidden] { display: none; }
