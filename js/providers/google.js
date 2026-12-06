@@ -1242,7 +1242,8 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
     // Google's own demo ID isn't needed on the globe; leaving it out gives the default look.
     ...(style.mapId && style.mapId !== 'DEMO_MAP_ID' ? { mapId: style.mapId } : {}),
     colorScheme: dark ? 'DARK' : 'LIGHT',
-    mode: config.google.globeMode || 'ROADMAP'
+    mode: config.google.globeMode || 'ROADMAP',
+    ...(style.globeOptions || {})
   });
   container.appendChild(globe);
 
