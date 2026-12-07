@@ -264,6 +264,15 @@ async function activate(extraNote) {
   if (adapter) { try { adapter.destroy(); } catch (e) { console.warn(e); } adapter = null; }
   mapEl.replaceChildren();
   document.body.classList.toggle('grid', Boolean(style.grid));   // HUD grid overlay: only on styles that ask for it
+  document.body.classList.toggle('paper', Boolean(style.paper)); // wrinkled-paper overlay
+  // `paper: 'images/my-paper.jpg'` uses your own image instead of the built-in texture.
+  if (typeof style.paper === 'string') {
+    document.body.style.setProperty('--paper-texture', `url("${style.paper.replace(/["\\]/g, '')}")`);
+    document.body.style.setProperty('--paper-size', 'cover');
+  } else {
+    document.body.style.removeProperty('--paper-texture');
+    document.body.style.removeProperty('--paper-size');
+  }
   updateButtons();
 
   if (!cfg.google.apiKey) {
