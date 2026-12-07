@@ -50,7 +50,7 @@ async function loadConfig() {
 }
 
 const $ = id => document.getElementById(id);
-const mapEl = $('map'), listEl = $('poi-list'), searchEl = $('search'),
+const mapEl = $('map'), listEl = $('poi-list'), searchHost = $('search-box'),
       filtersEl = $('filters'), countEl = $('count'), sidebar = $('sidebar'),
       noticeEl = $('notice'), cardEl = $('card'), cardBody = $('card-body'),
       pickBtn = $('pick-btn');
@@ -119,11 +119,9 @@ categories.forEach(cat => {
   });
   filtersEl.appendChild(label);
 });
-searchEl.addEventListener('input', renderList);
 
 function visiblePoints() {
-  const q = searchEl.value.trim().toLowerCase();
-  return points.filter(p => activeCats.has(p.cat) && (!q || p.text.includes(q)));
+  return points.filter(p => activeCats.has(p.cat));
 }
 
 function renderList() {
@@ -304,12 +302,32 @@ async function activate(extraNote) {
     if (state.selectedId) adapter.focus(state.selectedId);
     else adapter.fitAll(visible.length ? visible : points);
     extraNote ? notice(extraNote, { error: true }) : hideNotice();
+    mountSearch(mod);
   } catch (err) {
     if (seq !== switchSeq) return;
     console.error(err);
     container.remove();
     notice(`Google Maps couldn't load (${err.message}).`, { error: true, persist: true });
   }
+}
+
+/* ---------- Place search (Google) ---------- */
+// The search box is created once, after Google has loaded. Picking a result flies the current map there.
+let searchMounted = false;
+function mountSearch(mod) {
+  if (searchMounted) return;
+  searchMounted = true;
+  mod.createSearch(searchHost, {
+    onPick: place => {
+      sidebar.classList.remove('open');
+      adapter?.flyTo?.(place);
+    }
+  }).catch(err => {
+    searchMounted = false;
+    console.warn('Search unavailable:', err);
+    const box = searchHost.querySelector('input');
+    if (box) { box.placeholder = 'Search unavailable'; box.title = String(err.message || err); }
+  });
 }
 
 /* ---------- Mobile sidebar ---------- */
