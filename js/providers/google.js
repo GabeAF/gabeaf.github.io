@@ -179,7 +179,7 @@ function getLineLayerConfig(config, dark, layer) {
     fadeStartRange: own.fadeStartRange ?? layer.fade?.fadeStartRange ?? c.fadeStartRange ?? 600000,
     fadeEndRange: own.fadeEndRange ?? layer.fade?.fadeEndRange ?? c.fadeEndRange ?? 140000,
     opacitySteps: c.opacitySteps ?? 4,
-    flatSimplify: c.flatSimplify !== false,     // flat map: use lighter copies of the lines while zoomed out
+    flatSimplify: c.flatSimplify === true,      // flat map: lighter copies of the lines while zoomed out (off unless you set flatSimplify: true)
     flatSimplifyPx: c.flatSimplifyPx ?? 0.6,    // ...never straying more than this many screen pixels from the real line
     minZoom: c.minZoom ?? null,                 // flat map: hide the layer when zoomed out past this
     globeMaxRange: c.globeMaxRange ?? null,     // globe: hide the layer when further away than this (metres)
