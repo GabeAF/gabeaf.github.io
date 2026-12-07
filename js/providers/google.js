@@ -1,1297 +1,337 @@
-// Google Maps via the Maps JavaScript API — flat map (google.maps.Map)
-// and 3D globe (Map3DElement from the "maps3d" library).
-import { centerOf } from '../util.js';
+import { escapeHtml, safeUrl, slugify, wrapLng, prefersDark, loadScript } from './util.js';
 
-let googlePromise = null;
-let reportError = () => {};
+// Colors assigned to categories in alphabetical order.
+const PALETTE = ['#e6194b', '#3cb44b', '#4363d8', '#f58231', '#911eb4',
+                 '#0fa3b1', '#f032e6', '#9a6324', '#808000', '#000075'];
 
+/* ---------- Settings (config.js) ---------- */
+// Loaded here with a cache-busting query so edits show up immediately,
+// and so a typo in config.js can be reported instead of silently ignored.
+const configProblem = await loadConfig();
+const userCfg = window.ATLAS_CONFIG || {};
+const cfg = {
+  title: 'World Atlas',
+  defaultView: 'globe',
+  ...userCfg,
+  google: { ...(userCfg.google || {}) }
+};
+cfg.google.apiKey = String(cfg.google.apiKey || '').trim();
 
-// Shared session cache for fetched & parsed GeoJSON objects by URL
-const geojsonCache = new globalThis.Map();
+/* ---------- Map styles (config.js: google.styles) ---------- */
+// Falls back to a single style built from the old google.mapId setting.
+const styles = (Array.isArray(cfg.google.styles) ? cfg.google.styles : [])
+  .filter(s => s && s.id && s.mapId)
+  .map(s => ({ overlays: true, scheme: 'auto', name: s.id, ...s, id: String(s.id) }));
+if (!styles.length) styles.push({ id: 'default', name: 'Default', mapId: cfg.google.mapId || 'DEMO_MAP_ID', scheme: 'auto', overlays: true });
+const styleById = new Map(styles.map(s => [s.id, s]));
 
-function fetchGeoJsonCached(url) {
-  if (geojsonCache.has(url)) {
-    return geojsonCache.get(url);
+async function loadConfig() {
+  let syntaxError = null;
+  const onError = e => {
+    if (e.filename && e.filename.includes('config.js')) {
+      syntaxError = `${e.message} (line ${e.lineno})`;
+      e.preventDefault();
+    }
+  };
+  window.addEventListener('error', onError);
+  try {
+    await loadScript('config.js?v=' + Date.now());
+  } catch {
+    return 'config.js could not be found next to index.html, so default settings are in use.';
+  } finally {
+    window.removeEventListener('error', onError);
   }
-
-  // Default HTTP caching: the coastline data never changes, so after the first
-  // visit the browser reuses its copy instead of re-checking with the server.
-  // (If you ever replace the file, rename it or add ?v=2 to its URL.)
-  const promise = fetch(url)
-    .then(res => {
-      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-      return res.json();
-    })
-    .catch(err => {
-      geojsonCache.delete(url);
-      throw err;
-    });
-
-  geojsonCache.set(url, promise);
-  return promise;
+  if (syntaxError) {
+    return `config.js has a typo, so its settings were ignored: ${syntaxError}. ` +
+      'Check for a missing quote or comma, or curly “smart” quotes around your key.';
+  }
+  if (!window.ATLAS_CONFIG) return 'config.js loaded but did not set window.ATLAS_CONFIG, so default settings are in use.';
+  return null;
 }
 
-/**
- * Loads one or several GeoJSON files and returns them as a single collection.
- * If one file fails to load, the others are still used (and the failure is logged);
- * only when every file fails does the layer fail.
- */
-function fetchLineData(urls) {
-  if (urls.length === 1) return fetchGeoJsonCached(urls[0]);
-  return Promise.allSettled(urls.map(fetchGeoJsonCached)).then(results => {
-    const features = [];
-    results.forEach((r, i) => {
-      if (r.status !== 'fulfilled') { console.warn(`Could not load "${urls[i]}":`, r.reason); return; }
-      const g = r.value;
-      if (g?.type === 'FeatureCollection' && Array.isArray(g.features)) features.push(...g.features);
-      else if (g?.type === 'Feature') features.push(g);
-    });
-    if (!features.length && results.every(r => r.status !== 'fulfilled')) throw new Error('none of the files could be loaded');
-    return { type: 'FeatureCollection', features };
+const $ = id => document.getElementById(id);
+const mapEl = $('map'), listEl = $('poi-list'), searchEl = $('search'),
+      filtersEl = $('filters'), countEl = $('count'), sidebar = $('sidebar'),
+      noticeEl = $('notice'), cardEl = $('card'), cardBody = $('card-body'),
+      pickBtn = $('pick-btn');
+
+document.title = cfg.title;
+$('site-title').textContent = cfg.title;
+
+/* ---------- State ---------- */
+const params = new URLSearchParams(location.search);
+const state = {
+  view: params.get('view') || pref('view') || cfg.defaultView,
+  style: [params.get('style'), pref('style'), cfg.google.defaultStyle, styles[0].id].find(id => styleById.has(id)),
+  selectedId: null,
+  picking: false
+};
+if (!['map', 'globe'].includes(state.view)) state.view = 'globe';
+
+let adapter = null, switchSeq = 0;
+
+/* ---------- Load data ---------- */
+let raw;
+try {
+  const res = await fetch('points.json', { cache: 'no-cache' });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  raw = await res.json();
+  if (!Array.isArray(raw)) throw new Error('points.json must contain a [ list ] of places');
+} catch (err) {
+  console.error(err);
+  listEl.innerHTML = '<li class="empty">Could not load points.json (' + escapeHtml(err.message) + '). ' +
+    'If you opened index.html straight from your disk, run a local server instead (see README).</li>';
+  throw err;
+}
+
+const valid = raw.filter((p, i) => {
+  const ok = p && typeof p.lat === 'number' && typeof p.lng === 'number' && p.name &&
+             Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180;
+  if (!ok) console.warn('Skipping invalid point at index ' + i, p);
+  return ok;
+});
+
+const categories = [...new Set(valid.map(p => p.category || 'Other'))].sort();
+const colorOf = Object.fromEntries(categories.map((c, i) => [c, PALETTE[i % PALETTE.length]]));
+const activeCats = new Set(categories);
+
+const usedIds = new Set();
+const points = valid.map((p, i) => {
+  let id = slugify(p.id) || slugify(p.name) || 'point-' + i;
+  while (usedIds.has(id)) id += '-' + i;
+  usedIds.add(id);
+  const cat = p.category || 'Other';
+  return {
+    id, cat, color: colorOf[cat], name: String(p.name), lat: p.lat, lng: p.lng, data: p,
+    text: [p.name, p.description, cat, (p.tags || []).join(' ')].join(' ').toLowerCase()
+  };
+});
+const byId = new Map(points.map(p => [p.id, p]));
+
+/* ---------- Sidebar: filters, search, list ---------- */
+categories.forEach(cat => {
+  const label = document.createElement('label');
+  label.className = 'filter-chip';
+  label.innerHTML = `<input type="checkbox" checked><span class="dot" style="background:${colorOf[cat]}"></span>${escapeHtml(cat)}`;
+  label.querySelector('input').addEventListener('change', e => {
+    e.target.checked ? activeCats.add(cat) : activeCats.delete(cat);
+    renderList();
+  });
+  filtersEl.appendChild(label);
+});
+searchEl.addEventListener('input', renderList);
+
+function visiblePoints() {
+  const q = searchEl.value.trim().toLowerCase();
+  return points.filter(p => activeCats.has(p.cat) && (!q || p.text.includes(q)));
+}
+
+function renderList() {
+  const visible = visiblePoints();
+  listEl.innerHTML = '';
+  [...visible].sort((a, b) => a.name.localeCompare(b.name)).forEach(p => {
+    const li = document.createElement('li');
+    li.tabIndex = 0;
+    li.dataset.id = p.id;
+    li.classList.toggle('selected', p.id === state.selectedId);
+    li.innerHTML = `<span class="dot" style="background:${p.color}"></span>
+      <div><div class="name">${escapeHtml(p.name)}</div><div class="cat">${escapeHtml(p.cat)}</div></div>`;
+    li.addEventListener('click', () => selectPlace(p.id, { fly: true }));
+    li.addEventListener('keydown', ev => { if (ev.key === 'Enter') selectPlace(p.id, { fly: true }); });
+    listEl.appendChild(li);
+  });
+  if (!visible.length) listEl.innerHTML = '<li class="empty">No places match.</li>';
+  countEl.textContent = `${visible.length} of ${points.length} places`;
+
+  const ids = new Set(visible.map(p => p.id));
+  adapter?.setVisible(ids);
+  if (state.selectedId && !ids.has(state.selectedId)) closeCard();
+}
+
+/* ---------- Selection + detail card ---------- */
+function selectPlace(id, { fly = false } = {}) {
+  const p = byId.get(id);
+  if (!p) return;
+  if (state.picking) return;          // clicks place pins, not select, while picking
+  state.selectedId = id;
+  sidebar.classList.remove('open');
+  showCard(placeHtml(p));
+  history.replaceState(null, '', location.pathname + location.search + '#' + id);
+  listEl.querySelectorAll('li').forEach(li => li.classList.toggle('selected', li.dataset.id === id));
+  if (fly) adapter?.focus(id);
+}
+
+function placeHtml(p) {
+  const d = p.data;
+  let html = `<h3>${escapeHtml(p.name)}</h3><span class="tag" style="background:${p.color}">${escapeHtml(p.cat)}</span>`;
+  if (d.image && safeUrl(d.image)) html += `<img src="${escapeHtml(d.image)}" alt="${escapeHtml(p.name)}" loading="lazy">`;
+  if (d.description) html += `<p>${escapeHtml(d.description)}</p>`;
+  if (d.link && safeUrl(d.link)) html += `<p><a href="${escapeHtml(d.link)}" target="_blank" rel="noopener">Learn more →</a></p>`;
+  html += `<p class="coords">${p.lat.toFixed(4)}, ${p.lng.toFixed(4)}</p>`;
+  return html;
+}
+
+function showCard(html) { cardBody.innerHTML = html; cardEl.hidden = false; }
+
+function closeCard() {
+  cardEl.hidden = true;
+  if (state.selectedId) {
+    state.selectedId = null;
+    history.replaceState(null, '', location.pathname + location.search);
+    listEl.querySelectorAll('li.selected').forEach(li => li.classList.remove('selected'));
+  }
+}
+$('card-close').addEventListener('click', closeCard);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !cardEl.hidden) closeCard(); });
+
+/* ---------- Coordinate picker ---------- */
+pickBtn.addEventListener('click', () => setPicking(!state.picking));
+
+function setPicking(on) {
+  state.picking = on;
+  pickBtn.setAttribute('aria-pressed', String(on));
+  pickBtn.textContent = on ? '📍 Click the map… (click to stop)' : '📍 Pick coordinates';
+  document.body.classList.toggle('picking', on);
+  sidebar.classList.remove('open');
+  if (on) { closeCard(); notice('Click anywhere on the map to get its coordinates.'); }
+}
+
+function onMapClick({ lat, lng }) {
+  if (!state.picking) return;
+  lng = wrapLng(lng);
+  const snippet = JSON.stringify({
+    id: 'new-place', name: 'New place',
+    lat: +lat.toFixed(5), lng: +lng.toFixed(5),
+    category: categories[0] || 'Other', description: ''
+  }, null, 2);
+  showCard(`<h3>${lat.toFixed(5)}, ${lng.toFixed(5)}</h3>
+    <p>Paste this into <code>points.json</code>:</p>
+    <pre>${escapeHtml(snippet)}</pre>
+    <button type="button" class="copy-btn">Copy JSON</button>`);
+  const btn = cardBody.querySelector('.copy-btn');
+  btn.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(snippet + ','); btn.textContent = 'Copied!'; }
+    catch { btn.textContent = 'Copy failed: select the text instead'; }
   });
 }
 
-function loadGoogle(key) {
-  if (window.google?.maps?.importLibrary) return Promise.resolve(window.google.maps);
-  if (googlePromise) return googlePromise;
+/* ---------- Notices ---------- */
+let noticeTimer;
+function notice(msg, { error = false, persist = false } = {}) {
+  clearTimeout(noticeTimer);
+  noticeEl.textContent = msg;
+  noticeEl.classList.toggle('error', error);
+  noticeEl.hidden = false;
+  if (!persist) noticeTimer = setTimeout(() => { noticeEl.hidden = true; }, error ? 9000 : 5000);
+}
+function hideNotice() { clearTimeout(noticeTimer); noticeEl.hidden = true; }
 
-  googlePromise = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('timed out loading Google Maps')), 20000);
+/* ---------- View / style switching ---------- */
+document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => {
+  if (state.view === b.dataset.view) return;
+  state.view = b.dataset.view; savePref('view', state.view); activate();
+}));
 
-    window.gm_authFailure = () => reportError(
-      'Google rejected the API key. Check that the key allows this website and that the Maps JavaScript API is enabled.');
-
-    window.__atlasGoogleReady = () => { clearTimeout(timer); resolve(window.google.maps); };
-
-    const params = new URLSearchParams({
-      key, v: 'weekly', loading: 'async', callback: '__atlasGoogleReady'
+/* ---------- Style switcher ---------- */
+const styleSeg = $('style-seg');
+if (styles.length > 1) {
+  for (const s of styles) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.style = s.id;
+    b.textContent = s.name;
+    b.title = s.scheme === 'dark' ? 'Dark only' : s.scheme === 'light' ? 'Light only' : 'Follows your system, with Google\'s dark/light control';
+    b.addEventListener('click', () => {
+      if (state.style === s.id) return;
+      state.style = s.id; savePref('style', s.id); activate();
     });
-    const s = document.createElement('script');
-    s.src = 'https://maps.googleapis.com/maps/api/js?' + params;
-    s.async = true;
-    s.onerror = () => { clearTimeout(timer); reject(new Error('could not reach maps.googleapis.com')); };
-    document.head.appendChild(s);
-  });
-
-  googlePromise.catch(() => { googlePromise = null; });
-  return googlePromise;
-}
-
-function toRgbHex(color, fallback = '#00ffcc') {
-  if (typeof color === 'string') {
-    const trimmed = color.trim();
-    const match6 = /^#([0-9a-fA-F]{6})$/.exec(trimmed);
-    if (match6) return `#${match6[1]}`;
-    const match8 = /^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})$/.exec(trimmed);
-    if (match8) return `#${match8[1]}`;
+    styleSeg.appendChild(b);
   }
-  return fallback;
 }
 
-function withAlphaHex(rgbHex, alpha01) {
-  const clamped = Math.max(0, Math.min(1, alpha01));
-  const byte = Math.round(clamped * 255).toString(16).padStart(2, '0');
-  return `${rgbHex}${byte}`;
+function updateButtons() {
+  document.querySelectorAll('[data-view]').forEach(b =>
+    b.setAttribute('aria-pressed', String(b.dataset.view === state.view)));
+  styleSeg.hidden = styles.length < 2;
+  styleSeg.querySelectorAll('button').forEach(b =>
+    b.setAttribute('aria-pressed', String(b.dataset.style === state.style)));
 }
 
-function clamp01(value) {
-  return Math.max(0, Math.min(1, value));
-}
+async function activate(extraNote) {
+  const seq = ++switchSeq;
+  const style = styleById.get(state.style);
 
-function quantizeToSteps(factor, stepCount = 4) {
-  const clamped = clamp01(factor);
-  if (clamped <= 0) return 0;
-  if (clamped >= 1) return 1;
-  const steps = Math.max(1, Math.round(stepCount));
-  return Math.round(clamped * steps) / steps;
-}
-
-function computeFadeFactor(current, startThreshold, endThreshold, lowerIsCloser, stepCount = 4) {
-  let raw = 1;
-  if (startThreshold === endThreshold) {
-    raw = current <= endThreshold ? 0 : 1;
-  } else if (lowerIsCloser) {
-    if (current >= startThreshold) raw = 1;
-    else if (current <= endThreshold) raw = 0;
-    else raw = (current - endThreshold) / (startThreshold - endThreshold);
+  if (adapter) { try { adapter.destroy(); } catch (e) { console.warn(e); } adapter = null; }
+  mapEl.replaceChildren();
+  document.body.classList.toggle('grid', Boolean(style.grid));   // HUD grid overlay: only on styles that ask for it
+  document.body.classList.toggle('paper', Boolean(style.paper)); // wrinkled-paper overlay
+  // `paper: 'images/my-paper.jpg'` uses your own image instead of the built-in texture.
+  if (typeof style.paper === 'string') {
+    document.body.style.setProperty('--paper-texture', `url("${style.paper.replace(/["\\]/g, '')}")`);
+    document.body.style.setProperty('--paper-size', 'cover');
   } else {
-    if (current <= startThreshold) raw = 1;
-    else if (current >= endThreshold) raw = 0;
-    else raw = (endThreshold - current) / (endThreshold - startThreshold);
+    document.body.style.removeProperty('--paper-texture');
+    document.body.style.removeProperty('--paper-size');
   }
-  return quantizeToSteps(raw, stepCount);
-}
+  updateButtons();
 
-// Data files live next to this script, in ./data/. The address is worked out from
-// the script's own location, so it works wherever the site is hosted.
-const dataUrl = file => new URL(`./data/${file}`, import.meta.url).href;
-
-/**
- * The line layers, drawn bottom to top. Each is configured under `google.<key>`
- * in config.js and inherits everything from `google.coastlines`, so changing the
- * coastline colour or fade changes the others too unless a layer overrides it.
- * `strokeScale` / `glowScale` multiply the inherited line and glow widths.
- */
-// Custom map style (Google Maps Platform). Used for the flat map and the globe unless config.js sets google.mapId.
-const DEFAULT_MAP_ID = '4bb5782c897c37ecf8af0b19';
-
-const LINE_LAYERS = [
-  // Filled city areas: drawn underneath the lines, same colour as the coastlines (no glow; set urbanAreas.glowOpacity to add one).
-  { key: 'urbanAreas',   files: ['ne_50m_urban_areas.json'], fill: true, fillOpacity: 0.3, glowOpacity: 0,   // fill only, no glow
-    // City-light yellow, and gone sooner than the lines (coastlines fade over zoom 7.8-10.8 / 600-140 km).
-    fillColors: { dark: '#ffcc33', light: '#e69500' },
-    fade: { fadeStartZoom: 6.3, fadeEndZoom: 8.8, fadeStartRange: 1000000, fadeEndRange: 300000 },
-    dotted: false, strokeScale: 1, glowScale: 1, z: 1 },
-  // Subdivisions come from two files that cover different countries, drawn together as one layer.
-  { key: 'subdivisions', files: ['ne_50m_admin_1_states_provinces_lines.json', 'ne_10m_admin_1_states_provinces_lines.json'],
-    dotted: false, strokeScale: 0.5, glowScale: 0.5, opacityScale: 0.5, z: 10 },
-  { key: 'borders',      files: ['ne_50m_admin_0_boundary_lines_land.json'], dotted: false, strokeScale: 1, glowScale: 1, z: 20 },
-  { key: 'coastlines',   files: ['ne_50m_coastline.geojson'],               dotted: false, strokeScale: 1, glowScale: 1, z: 30 }
-];
-
-// A layer's `url` setting in config.js may be one address or a list of them.
-const toUrlList = value => (value == null ? null : [].concat(value).filter(Boolean));
-
-function getLineLayerConfig(config, dark, layer) {
-  const g = config.google || {};
-  // Settings shared by every layer (the coastline block), minus the ones that are per layer.
-  const shared = { ...(g.coastlines || {}) };
-  for (const k of ['url', 'midZoomUrl', 'urls', 'enabled', 'dotted', 'minZoom', 'globeMaxRange']) delete shared[k];
-  const own = g[layer.key] || {};
-  const c = { ...shared, ...own };
-
-  const strokeColor = c.strokeColor || (dark ? '#00ffcc' : '#0088cc');
-  const sharedStroke = shared.strokeWeight ?? 1.5;
-  const sharedGlow = shared.glowWeight ?? sharedStroke * 3.6;
-  // An explicit weight on the layer wins; otherwise it is the coastline weight times the layer's scale.
-  const baseStrokeWeight = own.strokeWeight ?? sharedStroke * (own.strokeScale ?? layer.strokeScale);
-  const glowWeight = own.glowWeight ?? sharedGlow * (own.glowScale ?? layer.glowScale);
-
-  const opacityScale = own.opacityScale ?? layer.opacityScale ?? 1;
-
-  return {
-    key: layer.key,
-    z: layer.z,
-    enabled: own.enabled !== false,
-    urls: toUrlList(own.url || own.midZoomUrl || own.urls?.mid) ?? layer.files.map(dataUrl),
-    fadeStartZoom: own.fadeStartZoom ?? layer.fade?.fadeStartZoom ?? c.fadeStartZoom ?? 7.8,
-    fadeEndZoom: own.fadeEndZoom ?? layer.fade?.fadeEndZoom ?? c.fadeEndZoom ?? 10.8,
-    fadeStartRange: own.fadeStartRange ?? layer.fade?.fadeStartRange ?? c.fadeStartRange ?? 600000,
-    fadeEndRange: own.fadeEndRange ?? layer.fade?.fadeEndRange ?? c.fadeEndRange ?? 140000,
-    opacitySteps: c.opacitySteps ?? 4,
-    minZoom: c.minZoom ?? null,                 // flat map: hide the layer when zoomed out past this
-    globeMaxRange: c.globeMaxRange ?? null,     // globe: hide the layer when further away than this (metres)
-
-    // Filled layers (urban areas)
-    fill: !!layer.fill,
-    fillColor: own.fillColor || (layer.fillColors ? (dark ? layer.fillColors.dark : layer.fillColors.light) : strokeColor),
-    fillOpacity: own.fillOpacity ?? layer.fillOpacity ?? 0.3,   // baseline fill opacity, fades with zoom like the lines
-
-    // Dotted lines
-    dotted: own.dotted ?? layer.dotted,
-    dotSpacing: c.dotSpacing ?? 6,              // screen pixels from one dot to the next
-    dotLength: c.dotLength ?? 2,                // screen pixels along the line
-    globeDotsMaxRange: c.globeDotsMaxRange ?? 800000,   // globe: real dots closer than this (m), faint solid line beyond
-    globeMaxDashes: c.globeMaxDashes ?? 1500,   // globe: cap on dash elements per layer
-    globeDashGlow: c.globeDashGlow ?? false,    // globe: also draw a glow under each dash (doubles the elements)
-
-    // Globe performance options
-    globeCulling: c.globeCulling !== false,
-    globeChunkPoints: c.globeChunkPoints ?? 400,
-    globeCullAboveRange: c.globeCullAboveRange ?? 4000000,
-    globeMinPieceSize: c.globeMinPieceSize ?? 2,   // globe: skip pieces smaller than this many screen pixels (0 = never)
-    globeAltitudeMode: c.globeAltitudeMode ?? 'CLAMP_TO_GROUND',
-    // Globe line widths are in device pixels, flat-map widths in screen pixels, so by
-    // default widths are multiplied by the display's pixel ratio (2 on Retina) to make
-    // both views match. Set a number (e.g. 1) to override.
-    globeWidthScale: typeof c.globeWidthScale === 'number' ? c.globeWidthScale : (globalThis.devicePixelRatio || 1),
-    // 1 = same glow strength as the flat map; raise it to make the globe glow stronger.
-    globeGlowBoost: c.globeGlowBoost ?? 1,
-
-    strokeColor,
-    baseStrokeWeight,
-    // opacityScale dims the whole layer (core and glow) relative to the coastlines; it still fades with zoom.
-    strokeOpacity: (c.strokeOpacity ?? 0.95) * opacityScale,
-    glowColor: c.glowColor || strokeColor,
-    glowWeight,
-    glowOpacity: (own.glowOpacity ?? layer.glowOpacity ?? c.glowOpacity ?? (dark ? 0.22 : 0.14)) * opacityScale
-  };
-}
-
-function clearDataLayer(dataLayer) {
-  const toRemove = [];
-  dataLayer.forEach(feature => toRemove.push(feature));
-  for (const feature of toRemove) dataLayer.remove(feature);
-}
-
-function pointsMatch(a, b, eps = 1e-6) {
-  return Math.abs(a.lat - b.lat) <= eps && Math.abs(a.lng - b.lng) <= eps;
-}
-
-function mergeConnectedPaths(rawPaths) {
-  if (rawPaths.length <= 1) return rawPaths;
-
-  const startIndex = new globalThis.Map();
-  const endIndex = new globalThis.Map();
-  const keyOf = pt => `${pt.lat.toFixed(5)},${pt.lng.toFixed(5)}`;
-
-  const registerEndpoint = (map, pt, pathIdx) => {
-    const k = keyOf(pt);
-    let list = map.get(k);
-    if (!list) {
-      list = [];
-      map.set(k, list);
-    }
-    list.push(pathIdx);
-  };
-
-  const segments = rawPaths.map(p => ({ pts: p, active: true }));
-  for (let i = 0; i < segments.length; i++) {
-    registerEndpoint(startIndex, segments[i].pts[0], i);
-    registerEndpoint(endIndex, segments[i].pts[segments[i].pts.length - 1], i);
+  if (!cfg.google.apiKey) {
+    notice([extraNote, 'No Google Maps API key in config.js yet.'].filter(Boolean).join(' '), { error: true, persist: true });
+    return;
   }
 
-  const merged = [];
-  for (let i = 0; i < segments.length; i++) {
-    const cur = segments[i];
-    if (!cur.active) continue;
-    cur.active = false;
+  const container = document.createElement('div');
+  container.className = `map-canvas view-${state.view}`;
+  mapEl.appendChild(container);
+  notice('Loading Google Maps…', { persist: true });
 
-    // Points are appended with plain loops, never `push(...bigArray)`: spreading
-    // a very long array into arguments throws RangeError (limit ~100k points),
-    // which long coastlines such as Eurasia can exceed at 10m detail.
-    const chain = cur.pts.slice();
-
-    let extended = true;
-    while (extended) {
-      extended = false;
-      const tail = chain[chain.length - 1];
-      const candidates = startIndex.get(keyOf(tail)) || [];
-      for (const idx of candidates) {
-        const cand = segments[idx];
-        if (!cand || !cand.active) continue;
-        if (pointsMatch(tail, cand.pts[0])) {
-          cand.active = false;
-          for (let k = 1; k < cand.pts.length; k++) chain.push(cand.pts[k]);
-          extended = true;
-          break;
-        }
-      }
-    }
-
-    // Segments that come before the chain are collected and joined once at the
-    // end; `unshift` would re-copy the whole chain every time (quadratic).
-    const before = [];
-    let head = chain[0];
-    extended = true;
-    while (extended) {
-      extended = false;
-      const candidates = endIndex.get(keyOf(head)) || [];
-      for (const idx of candidates) {
-        const cand = segments[idx];
-        if (!cand || !cand.active) continue;
-        if (pointsMatch(cand.pts[cand.pts.length - 1], head)) {
-          cand.active = false;
-          before.push(cand.pts);
-          head = cand.pts[0];
-          extended = true;
-          break;
-        }
-      }
-    }
-
-    if (before.length) {
-      const joined = [];
-      for (let b = before.length - 1; b >= 0; b--) {
-        const part = before[b];
-        for (let k = 0; k < part.length - 1; k++) joined.push(part[k]);
-      }
-      for (let k = 0; k < chain.length; k++) joined.push(chain[k]);
-      merged.push(joined);
-    } else {
-      merged.push(chain);
-    }
-  }
-
-  return merged;
-}
-
-function extractLinePaths(geojson) {
-  const paths = [];
-  const toLatLngPath = coords => {
-    if (!Array.isArray(coords) || coords.length < 2) return null;
-    // Google's 3D engine can throw on lines with repeated points (zero-length
-    // segments) or invalid numbers, so those are dropped here. Points closer than
-    // about a metre to the previous one add nothing visible.
-    const path = [];
-    for (const pt of coords) {
-      if (!Array.isArray(pt)) continue;
-      const [lng, lat] = pt;
-      if (!Number.isFinite(lng) || !Number.isFinite(lat) || Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
-      const prev = path[path.length - 1];
-      if (prev && Math.abs(prev.lat - lat) < 1e-5 && Math.abs(prev.lng - lng) < 1e-5) continue;
-      path.push({ lat, lng });
-    }
-    return path.length >= 2 ? path : null;
-  };
-
-  const visitGeometry = geom => {
-    if (!geom) return;
-    if (geom.type === 'LineString') {
-      const path = toLatLngPath(geom.coordinates);
-      if (path) paths.push(path);
-    } else if (geom.type === 'MultiLineString' && Array.isArray(geom.coordinates)) {
-      for (const line of geom.coordinates) {
-        const path = toLatLngPath(line);
-        if (path) paths.push(path);
-      }
-    } else if (geom.type === 'GeometryCollection' && Array.isArray(geom.geometries)) {
-      geom.geometries.forEach(visitGeometry);
-    }
-  };
-
-  if (geojson?.type === 'FeatureCollection' && Array.isArray(geojson.features)) {
-    for (const f of geojson.features) visitGeometry(f?.geometry);
-  } else if (geojson?.type === 'Feature') {
-    visitGeometry(geojson.geometry);
-  } else {
-    visitGeometry(geojson);
-  }
-
-  return mergeConnectedPaths(paths);
-}
-
-/* ---------- Flat map: line layers ---------- */
-
-/** A solid line with a wide faint copy underneath (the glow), as two Data layers. */
-function createSolidFlatOverlay(map, maps, cfg) {
-  const mainLayer = new maps.Data({ map });
-  const glowLayer = cfg.glowOpacity > 0 ? new maps.Data({ map }) : null;
-  let loaded = false;
-  let disposed = false;
-  let lastOpacityKey = null;
-
-  function setOpacity(factor, force = false) {
-    if (disposed || !loaded) return;
-    const clamped = clamp01(factor);
-    const strokeOpacity = Number((cfg.strokeOpacity * clamped).toFixed(3));
-    const glowOpacity = glowLayer ? Number((cfg.glowOpacity * clamped).toFixed(3)) : 0;
-    const key = `${strokeOpacity}|${glowOpacity}`;
-    if (!force && key === lastOpacityKey) return;
-    lastOpacityKey = key;
-
-    mainLayer.setStyle({
-      strokeColor: cfg.strokeColor,
-      strokeWeight: cfg.baseStrokeWeight,
-      strokeOpacity,
-      fillOpacity: 0,
-      clickable: false,
-      // Once fully faded out, stop drawing instead of drawing at 0% opacity.
-      visible: clamped > 0,
-      zIndex: cfg.z + 5
+  try {
+    const mod = await import('./providers/google.js');
+    const a = await mod.create(container, {
+      view: state.view,
+      points,
+      config: cfg,
+      style,
+      dark: style.scheme === 'dark' ? true : style.scheme === 'light' ? false : prefersDark(),
+      onSelect: id => selectPlace(id),
+      onMapClick,
+      onError: msg => { if (seq === switchSeq) notice(msg, { error: true, persist: true }); }
     });
-
-    if (glowLayer) {
-      glowLayer.setStyle({
-        strokeColor: cfg.glowColor,
-        strokeWeight: cfg.glowWeight,
-        strokeOpacity: glowOpacity,
-        fillOpacity: 0,
-        clickable: false,
-        visible: clamped > 0,
-        zIndex: cfg.z
-      });
-    }
+    if (seq !== switchSeq) { a.destroy(); return; }   // the person switched again meanwhile
+    adapter = a;
+    const visible = visiblePoints();
+    adapter.setVisible(new Set(visible.map(p => p.id)));
+    if (state.selectedId) adapter.focus(state.selectedId);
+    else adapter.fitAll(visible.length ? visible : points);
+    extraNote ? notice(extraNote, { error: true }) : hideNotice();
+  } catch (err) {
+    if (seq !== switchSeq) return;
+    console.error(err);
+    container.remove();
+    notice(`Google Maps couldn't load (${err.message}).`, { error: true, persist: true });
   }
-
-  function load(geojson) {
-    if (disposed || loaded) return;
-    mainLayer.addGeoJson(geojson);
-    if (glowLayer) glowLayer.addGeoJson(geojson);
-    loaded = true;
-  }
-
-  function destroy() {
-    disposed = true;
-    if (glowLayer) {
-      glowLayer.setMap(null);
-      clearDataLayer(glowLayer);
-    }
-    mainLayer.setMap(null);
-    clearDataLayer(mainLayer);
-  }
-
-  return { load, setOpacity, destroy };
 }
 
-/**
- * A dotted line. Data layers can't be dashed, so each line is a Polyline that is
- * itself invisible and carries a repeating row of small marks ("icons") instead.
- * The marks are measured in screen pixels, so the dots stay the same size at
- * every zoom. A second, wider and fainter row underneath is the glow.
- */
-function createDottedFlatOverlay(map, maps, cfg) {
-  const items = [];                 // { glow, core } per line
-  let applied = null;               // latest style, so lines created in later batches match
-  let rafId = null;
-  let loaded = false;
-  let disposed = false;
-  let lastOpacityKey = null;
+/* ---------- Mobile sidebar ---------- */
+$('open-sidebar').addEventListener('click', () => sidebar.classList.add('open'));
+$('close-sidebar').addEventListener('click', () => sidebar.classList.remove('open'));
 
-  const dots = (color, opacity, weight, length) => [{
-    icon: { path: 'M 0,-0.5 0,0.5', strokeColor: color, strokeOpacity: opacity, strokeWeight: weight, scale: length },
-    offset: '0',
-    repeat: `${cfg.dotSpacing}px`
-  }];
+/* ---------- Start ---------- */
+renderList();
+const fromHash = decodeURIComponent(location.hash.slice(1));
+if (byId.has(fromHash)) selectPlace(fromHash);
+if (configProblem) console.error(configProblem);
+activate(configProblem);
 
-  function setOpacity(factor, force = false) {
-    if (disposed || !loaded) return;
-    const clamped = clamp01(factor);
-    const strokeOpacity = Number((cfg.strokeOpacity * clamped).toFixed(3));
-    const glowOpacity = Number((cfg.glowOpacity * clamped).toFixed(3));
-    const key = `${strokeOpacity}|${glowOpacity}`;
-    if (!force && key === lastOpacityKey) return;
-    lastOpacityKey = key;
-
-    const visible = clamped > 0;
-    const coreIcons = dots(cfg.strokeColor, strokeOpacity, cfg.baseStrokeWeight, cfg.dotLength);
-    const glowIcons = dots(cfg.glowColor, glowOpacity, cfg.glowWeight,
-      cfg.dotLength + Math.max(0, cfg.glowWeight - cfg.baseStrokeWeight));
-    applied = { visible, coreIcons, glowIcons };
-    for (const it of items) {
-      it.core.setOptions({ visible, icons: coreIcons });
-      it.glow?.setOptions({ visible, icons: glowIcons });
-    }
+// Follow #place links clicked or typed while the page is already open.
+window.addEventListener('hashchange', () => {
+  const id = decodeURIComponent(location.hash.slice(1));
+  if (byId.has(id) && id !== state.selectedId) {
+    if (state.picking) setPicking(false);
+    selectPlace(id, { fly: true });
   }
-
-  // Lines are created a batch per frame so a large file doesn't freeze the page.
-  function load(geojson) {
-    if (disposed || loaded) return;
-    loaded = true;
-    const paths = extractLinePaths(geojson);
-    const make = (path, zIndex) => new maps.Polyline({
-      path, map, strokeOpacity: 0, clickable: false, geodesic: false, visible: false, zIndex
-    });
-    let i = 0;
-    const step = () => {
-      rafId = null;
-      if (disposed) return;
-      const end = Math.min(i + 150, paths.length);
-      for (; i < end; i++) {
-        const it = {
-          glow: cfg.glowOpacity > 0 ? make(paths[i], cfg.z) : null,
-          core: make(paths[i], cfg.z + 5)
-        };
-        if (applied) {                       // match the current zoom and fade
-          it.core.setOptions({ visible: applied.visible, icons: applied.coreIcons });
-          it.glow?.setOptions({ visible: applied.visible, icons: applied.glowIcons });
-        }
-        items.push(it);
-      }
-      if (i < paths.length) rafId = requestAnimationFrame(step);
-    };
-    step();
-  }
-
-  function destroy() {
-    disposed = true;
-    if (rafId !== null) cancelAnimationFrame(rafId);
-    for (const it of items) {
-      it.glow?.setMap(null);
-      it.core.setMap(null);
-    }
-    items.length = 0;
-  }
-
-  return { load, setOpacity, destroy };
-}
-
-/** Filled polygons with no outline, plus a wide faint outline underneath as the glow. */
-function createFillFlatOverlay(map, maps, cfg) {
-  const fillLayer = new maps.Data({ map });
-  const glowLayer = cfg.glowOpacity > 0 ? new maps.Data({ map }) : null;
-  let loaded = false;
-  let disposed = false;
-  let lastKey = null;
-
-  function setOpacity(factor, force = false) {
-    if (disposed || !loaded) return;
-    const clamped = clamp01(factor);
-    const fillOpacity = Number((cfg.fillOpacity * clamped).toFixed(3));
-    const glowOpacity = glowLayer ? Number((cfg.glowOpacity * clamped).toFixed(3)) : 0;
-    const key = `${fillOpacity}|${glowOpacity}`;
-    if (!force && key === lastKey) return;
-    lastKey = key;
-
-    fillLayer.setStyle({
-      fillColor: cfg.fillColor,
-      fillOpacity,
-      strokeWeight: 0,
-      clickable: false,
-      visible: clamped > 0,
-      zIndex: cfg.z + 1
-    });
-    if (glowLayer) {
-      glowLayer.setStyle({
-        strokeColor: cfg.glowColor,
-        strokeWeight: cfg.glowWeight,
-        strokeOpacity: glowOpacity,
-        fillOpacity: 0,
-        clickable: false,
-        visible: clamped > 0,
-        zIndex: cfg.z
-      });
-    }
-  }
-
-  function load(geojson) {
-    if (disposed || loaded) return;
-    fillLayer.addGeoJson(geojson);
-    if (glowLayer) glowLayer.addGeoJson(geojson);
-    loaded = true;
-  }
-
-  function destroy() {
-    disposed = true;
-    if (glowLayer) { glowLayer.setMap(null); clearDataLayer(glowLayer); }
-    fillLayer.setMap(null);
-    clearDataLayer(fillLayer);
-  }
-
-  return { load, setOpacity, destroy };
-}
-
-function addFlatLineLayer(map, maps, cfg) {
-  const overlay = cfg.fill ? createFillFlatOverlay(map, maps, cfg)
-    : cfg.dotted ? createDottedFlatOverlay(map, maps, cfg)
-    : createSolidFlatOverlay(map, maps, cfg);
-  let disposed = false;
-
-  const factorForZoom = () => {
-    const zoom = map.getZoom() ?? 2;
-    if (cfg.minZoom != null && zoom < cfg.minZoom) return 0;
-    return computeFadeFactor(zoom, cfg.fadeStartZoom, cfg.fadeEndZoom, false, cfg.opacitySteps);
-  };
-
-  fetchLineData(cfg.urls)
-    .then(geojson => {
-      if (disposed) return;
-      overlay.load(geojson);
-      overlay.setOpacity(factorForZoom(), true);
-    })
-    .catch(err => {
-      if (!disposed) console.warn(`[${cfg.key}] Failed to load lines from "${cfg.urls.join('", "')}":`, err);
-    });
-
-  const zoomListener = map.addListener('zoom_changed', () => {
-    if (!disposed) overlay.setOpacity(factorForZoom());
-  });
-
-  return () => {
-    disposed = true;
-    maps.event.removeListener(zoomListener);
-    overlay.destroy();
-  };
-}
-
-function addFlatLineLayers(map, maps, config, dark) {
-  const cleanups = [];
-  for (const layer of LINE_LAYERS) {
-    const cfg = getLineLayerConfig(config, dark, layer);
-    if (cfg.enabled) cleanups.push(addFlatLineLayer(map, maps, cfg));
-  }
-  return () => cleanups.forEach(fn => fn());
-}
-
-/* ---------- Globe: line layers ---------- */
-
-const EARTH_KM = 6371;
-const HALF_FOV_TAN = Math.tan((35 / 2) * Math.PI / 180);   // Google's 3D camera is about 35° tall
-
-function haversineKm(lat1, lng1, lat2, lng2) {
-  const rad = Math.PI / 180;
-  const dLat = (lat2 - lat1) * rad;
-  const dLng = (lng2 - lng1) * rad;
-  const a = Math.sin(dLat / 2) ** 2 +
-    Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
-  return 2 * EARTH_KM * Math.asin(Math.min(1, Math.sqrt(a)));
-}
-
-/**
- * Splits long lines into pieces of at most `maxPoints` points and records where
- * each piece is (centre + radius), so pieces that are off-screen can be left out
- * of the scene.
- */
-function chunkPaths(paths, maxPoints) {
-  const chunks = [];
-  const add = pts => {
-    const c = centerOf(pts);
-    let radiusKm = 0;
-    for (const p of pts) radiusKm = Math.max(radiusKm, haversineKm(c.lat, c.lng, p.lat, p.lng));
-    chunks.push({
-      path: pts, lat: c.lat, lng: c.lng, radiusKm,
-      parts: null, sig: null, attached: false, capped: null, dashPaths: null, dashLevel: null
-    });
-  };
-  const size = Math.max(10, Math.round(maxPoints));
-  for (const path of paths) {
-    if (path.length <= size) { add(path); continue; }
-    for (let i = 0; i < path.length - 1; i += size - 1) {   // pieces share their end point
-      add(path.slice(i, Math.min(path.length, i + size)));
-    }
-  }
-  return chunks;
-}
-
-const lerpPoint = (p, q, t) => ({ lat: p.lat + (q.lat - p.lat) * t, lng: p.lng + (q.lng - p.lng) * t });
-
-/**
- * Cuts a line into short dashes: `dashKm` drawn, then a gap, repeating every
- * `pitchKm` along the line. Google's 3D lines can't be dashed, so each dash is
- * its own short line.
- */
-function dashPath(path, pitchKm, dashKm) {
-  const out = [];
-  // A dash shorter than a metre is a rounding leftover; Google's 3D engine can throw on it.
-  const emit = d => {
-    if (d.length >= 2 && haversineKm(d[0].lat, d[0].lng, d[d.length - 1].lat, d[d.length - 1].lng) > 1e-3) out.push(d);
-  };
-  let cur = null;     // the dash being drawn
-  let pos = 0;        // distance travelled along the path so far
-  for (let i = 0; i < path.length - 1; i++) {
-    const a = path[i], b = path[i + 1];
-    if (Math.abs(b.lng - a.lng) > 180) { cur = null; continue; }   // segment crosses the date line
-    const segKm = haversineKm(a.lat, a.lng, b.lat, b.lng);
-    if (segKm < 1e-6) continue;
-    let s = 0;
-    while (s < segKm - 1e-9) {
-      const phase = (pos + s) % pitchKm;
-      const inDash = phase < dashKm - 1e-9;
-      const toSwitch = Math.max(1e-6, inDash ? dashKm - phase : pitchKm - phase);
-      const step = Math.min(toSwitch, segKm - s);
-      if (inDash) {
-        if (!cur) cur = [lerpPoint(a, b, s / segKm)];
-        cur.push(lerpPoint(a, b, (s + step) / segKm));
-        if (step >= toSwitch - 1e-9) { emit(cur); cur = null; }
-      }
-      s += step;
-    }
-    pos += segKm;
-  }
-  if (cur) emit(cur);
-  return out;
-}
-
-function addGlobeLineLayer(globe, Polyline3DElement, cfg, dark) {
-  if (!cfg.enabled || !Polyline3DElement) return () => {};
-
-  const rgbStroke = toRgbHex(cfg.strokeColor, dark ? '#00ffcc' : '#0088cc');
-  const rgbGlow = toRgbHex(cfg.glowColor, rgbStroke);
-  // Same recipe as the flat map: a thin bright line over a wide, faint copy of it.
-  const coreWidth = Math.max(0.5, cfg.baseStrokeWeight * cfg.globeWidthScale);
-  const glowWidth = cfg.glowOpacity > 0 ? cfg.glowWeight * cfg.globeWidthScale : 0;
-  // A dotted layer that is drawn as a continuous line (too far away for dots to
-  // show) is dimmed to roughly the same amount of ink as the dots.
-  const faintScale = cfg.dotted ? Math.max(0.35, cfg.dotLength / cfg.dotSpacing) : 1;
-  const BATCH_SIZE = 250;            // pieces handled per frame while loading
-  const MAX_NEW_ELEMENTS = 400;      // line elements created per frame
-
-  let chunks = [];
-  let disposed = false;
-  let batchRafId = null;
-  let updateRafId = null;
-  let pollId = null;
-  let batchComplete = false;
-  let lastStep = null;
-  let dashesOn = false;              // dotted layers: real dashes (true) or a faint continuous line (false)
-  let dashLevel = null;              // dash size is re-chosen once per doubling of distance
-  let dashElements = 0;              // dash elements in use, kept under cfg.globeMaxDashes
-
-  function computeGlobeColors(range) {
-    const hidden = cfg.globeMaxRange != null && range > cfg.globeMaxRange;
-    const step = hidden ? 0 : computeFadeFactor(range, cfg.fadeStartRange, cfg.fadeEndRange, true, cfg.opacitySteps);
-    const palette = scale => ({
-      stroke: withAlphaHex(rgbStroke, step * cfg.strokeOpacity * scale),
-      glow: withAlphaHex(rgbGlow, Math.min(0.9, step * cfg.glowOpacity * cfg.globeGlowBoost * scale))
-    });
-    return { step, full: palette(1), faint: palette(faintScale) };
-  }
-
-  function readCamera() {
-    const c = globe.center;
-    return { range: globe.range ?? 20000000, lat: c?.lat ?? 0, lng: c?.lng ?? 0, tilt: globe.tilt ?? 0 };
-  }
-
-  // How far from the camera's centre point (in km along the surface) we still
-  // keep lines. Generous on purpose so nothing pops in at the screen edge when
-  // the camera is tilted; never more than the distance to the horizon. Dashes are
-  // far more numerous than plain lines, so they use a tighter radius.
-  function viewRadiusKm(rangeM) {
-    const rangeKm = rangeM / 1000;
-    const horizonKm = EARTH_KM * Math.acos(EARTH_KM / (EARTH_KM + rangeKm));
-    const generous = Math.min(horizonKm, rangeKm * 2.5 + 300);
-    return cfg.dotted && dashesOn ? Math.min(generous, rangeKm * 0.9 + 50) : generous;
-  }
-
-  function cullingFor(cam) {
-    // Far out, most of the planet is nearly in view, so culling only trims the far
-    // side of the globe, and only while the camera looks straight down (when it is
-    // tilted, the visible area is no longer centred on the camera's target).
-    const far = cam.range >= cfg.globeCullAboveRange;
-    const on = cfg.globeCulling && (!far || cam.tilt < 15);
-    const radius = on ? viewRadiusKm(cam.range) * (far ? 1.1 : 1) : Infinity;
-    // Pieces too small to be seen are left out (about how many km one screen pixel covers).
-    const kmPerPx = (2 * (cam.range / 1000) * HALF_FOV_TAN) / Math.max(200, globe.clientHeight || 800);
-    return { on, radius, minDiameterKm: cfg.globeMinPieceSize * kmPerPx };
-  }
-
-  // A piece that is already on the globe is kept until it is clearly out of view
-  // (25% further out) or clearly too small (20% under the limit), so panning and
-  // zooming back and forth doesn't flicker pieces.
-  function wants(chunk, cam, cull) {
-    if (chunk.radiusKm * 2 < cull.minDiameterKm * (chunk.attached ? 0.8 : 1)) return false;
-    if (!cull.on) return true;
-    const gap = haversineKm(cam.lat, cam.lng, chunk.lat, chunk.lng) - chunk.radiusKm;
-    return gap <= (chunk.attached ? cull.radius * 1.25 : cull.radius);
-  }
-
-  // Dotted layers only: decide between real dashes and a faint continuous line,
-  // and which dash size to use. Both have a little hysteresis so they don't flip-flop.
-  function updateModes(cam) {
-    if (!cfg.dotted) return;
-    if (!dashesOn && cam.range <= cfg.globeDotsMaxRange) dashesOn = true;
-    else if (dashesOn && cam.range > cfg.globeDotsMaxRange * 1.1) dashesOn = false;
-    const rangeKm = Math.max(1, cam.range / 1000);
-    if (dashLevel === null || Math.abs(Math.log2(rangeKm) - dashLevel) > 0.75) {
-      dashLevel = Math.round(Math.log2(rangeKm));
-    }
-  }
-
-  function dashSpec(level) {
-    const kmPerPx = (2 * 2 ** level * HALF_FOV_TAN) / Math.max(200, globe.clientHeight || 800);
-    return { pitchKm: cfg.dotSpacing * kmPerPx, dashKm: cfg.dotLength * kmPerPx };
-  }
-
-  const wantedSig = chunk => {
-    if (!(cfg.dotted && dashesOn)) return 'line';
-    return chunk.capped === dashLevel ? 'line' : `dashes:${dashLevel}`;
-  };
-  const paletteOf = (chunk, colors) => (cfg.dotted && chunk.sig === 'line' ? colors.faint : colors.full);
-
-  function makeLine(path, color, width) {
-    const el = new Polyline3DElement({
-      strokeColor: color,
-      strokeWidth: width,
-      altitudeMode: cfg.globeAltitudeMode,
-      drawsOccludedSegments: false
-    });
-    el.path = path;
-    return el;
-  }
-
-  function dropParts(chunk) {
-    if (!chunk.parts) return;
-    for (const p of chunk.parts) { p.glow?.remove(); p.core.remove(); }
-    if (chunk.sig?.startsWith('dashes')) dashElements -= chunk.parts.length;
-    chunk.parts = null;
-    chunk.sig = null;
-    chunk.attached = false;
-  }
-
-  /** Puts a piece on the globe in the shape the camera currently calls for. Returns how many elements it created. */
-  function show(chunk, colors) {
-    let created = 0;
-    const sig = wantedSig(chunk);
-    if (chunk.sig !== sig) {
-      dropParts(chunk);
-      let finalSig = sig;
-      let paths = [chunk.path];
-      if (sig.startsWith('dashes')) {
-        const spec = dashSpec(dashLevel);
-        paths = dashPath(chunk.path, spec.pitchKm, spec.dashKm);
-        if (dashElements + paths.length > cfg.globeMaxDashes) {   // over the cap: use a plain line for this piece
-          finalSig = 'line';
-          paths = [chunk.path];
-          chunk.capped = dashLevel;
-        }
-      }
-      chunk.sig = finalSig;
-      const pal = paletteOf(chunk, colors);
-      const withGlow = glowWidth > 0 && (finalSig === 'line' || cfg.globeDashGlow);
-      chunk.parts = paths.map(p => ({
-        glow: withGlow ? makeLine(p, pal.glow, glowWidth) : null,
-        core: makeLine(p, pal.stroke, coreWidth)
-      }));
-      if (finalSig !== 'line') dashElements += chunk.parts.length;
-      created = chunk.parts.length * (withGlow ? 2 : 1);
-    } else {
-      restyle(chunk, colors);
-    }
-    chunk.attached = true;
-    for (const p of chunk.parts) {
-      if (p.glow) globe.append(p.glow);   // glow first so the bright line sits on top
-      globe.append(p.core);
-    }
-    return created;
-  }
-
-  function restyle(chunk, colors) {
-    const pal = paletteOf(chunk, colors);
-    for (const p of chunk.parts) {
-      p.core.strokeColor = pal.stroke;
-      if (p.glow) p.glow.strokeColor = pal.glow;
-    }
-  }
-
-  function hide(chunk) {
-    if (!chunk.attached) return;
-    chunk.capped = null;                      // a piece that comes back later may get dashes again
-    if (chunk.sig?.startsWith('dashes')) { dropParts(chunk); return; }   // dashes are cheap to rebuild, so free them
-    chunk.attached = false;
-    for (const p of chunk.parts) { p.glow?.remove(); p.core.remove(); }
-  }
-
-  function update(force = false) {
-    if (disposed || !batchComplete) return;
-    const cam = readCamera();
-    const colors = computeGlobeColors(cam.range);
-    const restyleAll = force || colors.step !== lastStep;
-    lastStep = colors.step;
-
-    // Fully faded out (or hidden by distance): take every line off the globe.
-    if (colors.step === 0) {
-      for (const c of chunks) hide(c);
-      return;
-    }
-
-    updateModes(cam);
-    const cull = cullingFor(cam);
-    let created = 0;
-    let deferred = false;
-    // With dashes the element cap can run out, so the pieces nearest the camera go first.
-    const order = cfg.dotted && dashesOn
-      ? chunks
-        .map(c => [haversineKm(cam.lat, cam.lng, c.lat, c.lng), c])
-        .sort((a, b) => a[0] - b[0])
-        .map(entry => entry[1])
-      : chunks;
-    for (const c of order) {
-      if (!wants(c, cam, cull)) { hide(c); continue; }
-      if (!c.attached || c.sig !== wantedSig(c)) {
-        if (created >= MAX_NEW_ELEMENTS) { deferred = true; continue; }   // do the rest next frame
-        created += show(c, colors);
-      } else if (restyleAll) {
-        restyle(c, colors);                   // only pieces on the globe get restyled
-      }
-    }
-    if (deferred) scheduleUpdate();
-  }
-
-  function scheduleUpdate() {
-    if (disposed || !batchComplete || updateRafId !== null) return;
-    updateRafId = requestAnimationFrame(() => {
-      updateRafId = null;
-      update(false);
-    });
-  }
-
-  fetchLineData(cfg.urls)
-    .then(geojson => {
-      if (disposed) return;
-      chunks = chunkPaths(extractLinePaths(geojson), cfg.globeChunkPoints);
-
-      let index = 0;
-      const step = () => {
-        if (disposed) return;
-        batchRafId = null;
-        const cam = readCamera();
-        const colors = computeGlobeColors(cam.range);
-        updateModes(cam);
-        const cull = cullingFor(cam);
-
-        const end = Math.min(index + BATCH_SIZE, chunks.length);
-        // When dashes are wanted, leave them to update(), which builds the nearest pieces first.
-        const deferDashes = cfg.dotted && dashesOn;
-        for (; index < end; index++) {
-          if (colors.step > 0 && !deferDashes && wants(chunks[index], cam, cull)) show(chunks[index], colors);
-        }
-
-        if (index < chunks.length) {
-          batchRafId = requestAnimationFrame(step);
-        } else {
-          batchComplete = true;
-          update(true);                      // catch up with any camera movement during loading
-        }
-      };
-
-      batchRafId = requestAnimationFrame(step);
-    })
-    .catch(err => {
-      if (!disposed) console.warn(`[${cfg.key}:globe] Failed to load lines from "${cfg.urls.join('", "')}":`, err);
-    });
-
-  const onCameraChange = () => scheduleUpdate();
-  const cameraEvents = ['gmp-rangechange', 'gmp-centerchange', 'gmp-animationend'];
-  for (const name of cameraEvents) globe.addEventListener(name, onCameraChange);
-  // Safety net in case a camera event isn't delivered (cheap: it only compares and exits).
-  pollId = setInterval(scheduleUpdate, 300);
-
-  return () => {
-    disposed = true;
-    if (batchRafId !== null) cancelAnimationFrame(batchRafId);
-    if (updateRafId !== null) cancelAnimationFrame(updateRafId);
-    clearInterval(pollId);
-    for (const name of cameraEvents) globe.removeEventListener(name, onCameraChange);
-    for (const c of chunks) {
-      if (c.parts) for (const p of c.parts) { p.glow?.remove(); p.core.remove(); }
-    }
-    chunks = [];
-  };
-}
-
-/** Polygons from a GeoJSON file as clean coordinate rings, each with its centre and radius. */
-function extractPolygons(geojson) {
-  const out = [];
-  const ring = coords => {
-    if (!Array.isArray(coords)) return null;
-    const path = [];
-    for (const pt of coords) {
-      if (!Array.isArray(pt)) continue;
-      const [lng, lat] = pt;
-      if (!Number.isFinite(lng) || !Number.isFinite(lat) || Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
-      const prev = path[path.length - 1];
-      if (prev && Math.abs(prev.lat - lat) < 1e-5 && Math.abs(prev.lng - lng) < 1e-5) continue;
-      path.push({ lat, lng });
-    }
-    // GeoJSON rings repeat their first point at the end; Google's don't.
-    while (path.length > 1 && Math.abs(path[0].lat - path[path.length - 1].lat) < 1e-5 &&
-           Math.abs(path[0].lng - path[path.length - 1].lng) < 1e-5) path.pop();
-    for (let i = 1; i < path.length; i++) if (Math.abs(path[i].lng - path[i - 1].lng) > 180) return null;  // crosses the date line
-    return path.length >= 3 ? path : null;
-  };
-  const addPolygon = rings => {
-    if (!Array.isArray(rings) || !rings.length) return;
-    const outer = ring(rings[0]);
-    if (!outer) return;
-    const inner = rings.slice(1).map(ring).filter(Boolean);
-    const c = centerOf(outer);
-    let radiusKm = 0;
-    for (const pt of outer) radiusKm = Math.max(radiusKm, haversineKm(c.lat, c.lng, pt.lat, pt.lng));
-    out.push({ outer, inner, lat: c.lat, lng: c.lng, radiusKm, parts: null, attached: false });
-  };
-  const visit = geom => {
-    if (!geom) return;
-    if (geom.type === 'Polygon') addPolygon(geom.coordinates);
-    else if (geom.type === 'MultiPolygon' && Array.isArray(geom.coordinates)) geom.coordinates.forEach(addPolygon);
-    else if (geom.type === 'GeometryCollection' && Array.isArray(geom.geometries)) geom.geometries.forEach(visit);
-  };
-  if (geojson?.type === 'FeatureCollection' && Array.isArray(geojson.features)) geojson.features.forEach(f => visit(f?.geometry));
-  else if (geojson?.type === 'Feature') visit(geojson.geometry);
-  else visit(geojson);
-  return out;
-}
-
-/** Filled areas on the globe (Polygon3DElement) with an outline-glow underneath. Same culling idea as the lines. */
-function addGlobeFillLayer(globe, Polygon3DElement, Polyline3DElement, cfg) {
-  const rgbFill = toRgbHex(cfg.fillColor);
-  const rgbGlow = toRgbHex(cfg.glowColor, rgbFill);
-  const glowWidth = cfg.glowOpacity > 0 ? cfg.glowWeight * cfg.globeWidthScale : 0;
-  const MAX_NEW_ELEMENTS = 400;
-
-  let areas = [];
-  let disposed = false;
-  let ready = false;
-  let updateRafId = null;
-  let lastStep = null;
-
-  const colorsFor = range => {
-    const hidden = cfg.globeMaxRange != null && range > cfg.globeMaxRange;
-    const step = hidden ? 0 : computeFadeFactor(range, cfg.fadeStartRange, cfg.fadeEndRange, true, cfg.opacitySteps);
-    return {
-      step,
-      fill: withAlphaHex(rgbFill, step * cfg.fillOpacity),
-      glow: withAlphaHex(rgbGlow, Math.min(0.9, step * cfg.glowOpacity * cfg.globeGlowBoost))
-    };
-  };
-
-  function readCamera() {
-    const c = globe.center;
-    return { range: globe.range ?? 20000000, lat: c?.lat ?? 0, lng: c?.lng ?? 0, tilt: globe.tilt ?? 0 };
-  }
-
-  function cullingFor(cam) {
-    const far = cam.range >= cfg.globeCullAboveRange;
-    const on = cfg.globeCulling && (!far || cam.tilt < 15);
-    const rangeKm = cam.range / 1000;
-    const horizonKm = EARTH_KM * Math.acos(EARTH_KM / (EARTH_KM + rangeKm));
-    const radius = on ? Math.min(horizonKm, rangeKm * 2.5 + 300) * (far ? 1.1 : 1) : Infinity;
-    const kmPerPx = (2 * rangeKm * HALF_FOV_TAN) / Math.max(200, globe.clientHeight || 800);
-    return { on, radius, minDiameterKm: cfg.globeMinPieceSize * kmPerPx };
-  }
-
-  function wants(a, cam, cull) {
-    if (a.radiusKm * 2 < cull.minDiameterKm * (a.attached ? 0.8 : 1)) return false;
-    if (!cull.on) return true;
-    const gap = haversineKm(cam.lat, cam.lng, a.lat, a.lng) - a.radiusKm;
-    return gap <= (a.attached ? cull.radius * 1.25 : cull.radius);
-  }
-
-  function build(a, colors) {
-    const fill = new Polygon3DElement({
-      fillColor: colors.fill,
-      altitudeMode: cfg.globeAltitudeMode,
-      drawsOccludedSegments: false
-    });
-    fill.outerCoordinates = a.outer;
-    if (a.inner.length) fill.innerCoordinates = a.inner;
-    let glow = null;
-    if (glowWidth > 0) {
-      glow = new Polyline3DElement({
-        strokeColor: colors.glow,
-        strokeWidth: glowWidth,
-        altitudeMode: cfg.globeAltitudeMode,
-        drawsOccludedSegments: false
-      });
-      glow.path = a.outer.concat([a.outer[0]]);
-    }
-    a.parts = { fill, glow };
-  }
-
-  function attach(a) {
-    if (a.parts.glow) globe.append(a.parts.glow);   // glow first so the fill sits on top
-    globe.append(a.parts.fill);
-    a.attached = true;
-  }
-
-  function detach(a) {
-    if (!a.attached) return;
-    a.parts.glow?.remove();
-    a.parts.fill.remove();
-    a.attached = false;
-  }
-
-  function update(force = false) {
-    if (disposed || !ready) return;
-    const cam = readCamera();
-    const colors = colorsFor(cam.range);
-    const restyleAll = force || colors.step !== lastStep;
-    lastStep = colors.step;
-    if (colors.step === 0) { areas.forEach(detach); return; }
-
-    const cull = cullingFor(cam);
-    let created = 0;
-    let deferred = false;
-    for (const a of areas) {
-      if (!wants(a, cam, cull)) { detach(a); continue; }
-      if (!a.attached) {
-        if (created >= MAX_NEW_ELEMENTS) { deferred = true; continue; }
-        if (!a.parts) { build(a, colors); created += glowWidth > 0 ? 2 : 1; }
-        else { a.parts.fill.fillColor = colors.fill; if (a.parts.glow) a.parts.glow.strokeColor = colors.glow; }
-        attach(a);
-      } else if (restyleAll) {
-        a.parts.fill.fillColor = colors.fill;
-        if (a.parts.glow) a.parts.glow.strokeColor = colors.glow;
-      }
-    }
-    if (deferred) scheduleUpdate();
-  }
-
-  function scheduleUpdate() {
-    if (disposed || !ready || updateRafId !== null) return;
-    updateRafId = requestAnimationFrame(() => { updateRafId = null; update(false); });
-  }
-
-  fetchLineData(cfg.urls)
-    .then(geojson => {
-      if (disposed) return;
-      areas = extractPolygons(geojson);
-      ready = true;
-      update(true);
-    })
-    .catch(err => {
-      if (!disposed) console.warn(`[${cfg.key}:globe] Failed to load areas from "${cfg.urls.join('", "')}":`, err);
-    });
-
-  const onCameraChange = () => scheduleUpdate();
-  const cameraEvents = ['gmp-rangechange', 'gmp-centerchange', 'gmp-animationend'];
-  for (const name of cameraEvents) globe.addEventListener(name, onCameraChange);
-  const pollId = setInterval(scheduleUpdate, 300);
-
-  return () => {
-    disposed = true;
-    if (updateRafId !== null) cancelAnimationFrame(updateRafId);
-    clearInterval(pollId);
-    for (const name of cameraEvents) globe.removeEventListener(name, onCameraChange);
-    for (const a of areas) detach(a);
-    areas = [];
-  };
-}
-
-function addGlobeLineLayers(globe, Polyline3DElement, config, dark, Polygon3DElement) {
-  const cleanups = [];
-  for (const layer of LINE_LAYERS) {
-    const cfg = getLineLayerConfig(config, dark, layer);
-    if (!cfg.enabled) continue;
-    if (cfg.fill) {
-      if (Polygon3DElement) cleanups.push(addGlobeFillLayer(globe, Polygon3DElement, Polyline3DElement, cfg));
-      else console.warn(`[${cfg.key}] This version of the Google 3D map has no Polygon3DElement; skipping the layer.`);
-    } else {
-      cleanups.push(addGlobeLineLayer(globe, Polyline3DElement, cfg, dark));
-    }
-  }
-  return () => cleanups.forEach(fn => fn());
-}
-
-/**
- * The map style to draw: the one app.js picked, or one built from the old google.mapId setting.
- * `dark` is the final light/dark choice; `locked` means the style is dark-only or light-only.
- */
-function resolveStyle(config, style, systemDark) {
-  const s = style || { id: 'default', name: 'Default', mapId: config.google.mapId || DEFAULT_MAP_ID, scheme: 'auto', overlays: true };
-  const locked = s.scheme === 'dark' || s.scheme === 'light';
-  const dark = locked ? s.scheme === 'dark' : !!systemDark;
-  return { ...s, locked, dark, mapId: s.mapId || DEFAULT_MAP_ID, overlays: s.overlays !== false };
-}
-
-export async function create(container, opts) {
-  reportError = opts.onError;
-  const maps = await loadGoogle(opts.config.google.apiKey);
-  return opts.view === 'globe' ? createGlobe(container, maps, opts) : createFlat(container, maps, opts);
-}
-
-/* ---------- Flat map ---------- */
-async function createFlat(container, maps, { points, config, dark: systemDark, style: styleOpt, onSelect, onMapClick }) {
-  const style = resolveStyle(config, styleOpt, systemDark);
-  const dark = style.dark;
-  const { Map } = await maps.importLibrary('maps');
-  const { AdvancedMarkerElement, PinElement } = await maps.importLibrary('marker');
-
-  const map = new Map(container, {
-    center: { lat: 20, lng: 0 },
-    zoom: 2,
-    mapId: style.mapId,
-    colorScheme: dark ? 'DARK' : 'LIGHT',
-    gestureHandling: 'greedy',
-    streetViewControl: false,
-    fullscreenControl: false,
-    mapTypeControlOptions: { position: maps.ControlPosition.TOP_RIGHT },
-    // Dark-only / light-only styles: hide Google's map-type menu, where the mode switch lives.
-    ...(style.locked ? { mapTypeControl: false } : {}),
-    ...(style.mapOptions || {})
-  });
-
-  const cleanupLines = style.overlays ? addFlatLineLayers(map, maps, config, dark) : () => {};
-
-  const byId = new globalThis.Map();
-  for (const p of points) {
-    const pin = new PinElement({ background: p.color, borderColor: '#ffffff', glyphColor: '#ffffff' });
-    const marker = new AdvancedMarkerElement({
-      position: { lat: p.lat, lng: p.lng },
-      title: p.name,
-      content: pin
-    });
-    marker.addEventListener('gmp-click', () => onSelect(p.id));
-    byId.set(p.id, marker);
-  }
-
-  map.addListener('click', e => {
-    if (e.latLng) onMapClick({ lat: e.latLng.lat(), lng: e.latLng.lng() });
-  });
-
-  return {
-    setVisible(ids) {
-      for (const [id, m] of byId) m.map = ids.has(id) ? map : null;
-    },
-    focus(id) {
-      const m = byId.get(id);
-      if (!m) return;
-      map.panTo(m.position);
-      if (map.getZoom() < 6) map.setZoom(6);
-    },
-    fitAll(pts) {
-      if (pts.length > 1) {
-        const b = new maps.LatLngBounds();
-        pts.forEach(p => b.extend({ lat: p.lat, lng: p.lng }));
-        map.fitBounds(b, 60);
-      } else {
-        map.setCenter(centerOf(pts));
-        map.setZoom(pts.length ? 6 : 2);
-      }
-    },
-    destroy() {
-      cleanupLines();
-      for (const m of byId.values()) m.map = null;
-      maps.event.clearInstanceListeners(map);
-    }
-  };
-}
-
-/* ---------- 3D globe ---------- */
-async function createGlobe(container, maps, { points, config, dark: systemDark, style: styleOpt, onSelect, onMapClick }) {
-  const style = resolveStyle(config, styleOpt, systemDark);
-  const dark = style.dark;
-  const { Map3DElement, Marker3DInteractiveElement, Polyline3DElement, Polygon3DElement } = await maps.importLibrary('maps3d');
-  const { PinElement } = await maps.importLibrary('marker');
-
-  const start = centerOf(points);
-  const globe = new Map3DElement({
-    center: { lat: start.lat, lng: start.lng, altitude: 0 },
-    range: 20000000,
-    tilt: 0,
-    heading: 0,
-    // Google's own demo ID isn't needed on the globe; leaving it out gives the default look.
-    ...(style.mapId && style.mapId !== 'DEMO_MAP_ID' ? { mapId: style.mapId } : {}),
-    colorScheme: dark ? 'DARK' : 'LIGHT',
-    mode: config.google.globeMode || 'ROADMAP',
-    ...(style.globeOptions || {})
-  });
-  container.appendChild(globe);
-
-  const cleanupLines = style.overlays ? addGlobeLineLayers(globe, Polyline3DElement, config, dark, Polygon3DElement) : () => {};
-
-  const byId = new Map();
-  for (const p of points) {
-    const marker = new Marker3DInteractiveElement({
-      position: { lat: p.lat, lng: p.lng },
-      title: p.name
-    });
-    marker.append(new PinElement({ background: p.color, borderColor: '#ffffff', glyphColor: '#ffffff' }));
-    marker.addEventListener('gmp-click', ev => { ev.stopPropagation?.(); onSelect(p.id); });
-    byId.set(p.id, { marker, p });
-  }
-
-  globe.addEventListener('gmp-click', e => {
-    if (e.position) onMapClick({ lat: e.position.lat, lng: e.position.lng });
-  });
-
-  return {
-    setVisible(ids) {
-      for (const [id, { marker }] of byId) {
-        if (ids.has(id)) { if (!marker.isConnected) globe.append(marker); }
-        else marker.remove();
-      }
-    },
-    focus(id) {
-      const entry = byId.get(id);
-      if (!entry) return;
-      globe.flyCameraTo({
-        endCamera: {
-          center: { lat: entry.p.lat, lng: entry.p.lng, altitude: 0 },
-          range: 250000, tilt: 45, heading: 0
-        },
-        durationMillis: 2500
-      });
-    },
-    fitAll(pts) {
-      const c = centerOf(pts);
-      globe.flyCameraTo({
-        endCamera: { center: { lat: c.lat, lng: c.lng, altitude: 0 }, range: 20000000, tilt: 0, heading: 0 },
-        durationMillis: 1
-      });
-    },
-    destroy() {
-      cleanupLines();
-      globe.remove();
-    }
-  };
-}
+});
+
+/* ---------- Preferences (per browser, optional) ---------- */
+function pref(k) { try { return localStorage.getItem('atlas.' + k); } catch { return null; } }
+function savePref(k, v) { try { localStorage.setItem('atlas.' + k, v); } catch { /* ignore */ } }
