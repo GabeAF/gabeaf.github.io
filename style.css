@@ -195,6 +195,7 @@ body.paper .stage::before {
   pointer-events: none;
   z-index: 4;
   mix-blend-mode: multiply;
+  opacity: 0.5;   /* overall strength of the paper effect (1 = full) */
   background: var(--paper-texture);
   background-size: var(--paper-size);
 }
