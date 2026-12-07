@@ -177,6 +177,28 @@ body.grid .stage::after {
   background-size: 48px 48px, 48px 48px, 100% 100%;
 }
 
+/* Wrinkled-paper overlay (only on styles with paper: true). Built from SVG noise lit from one side,
+   so the creases are real shading; it multiplies over the map and ignores clicks.
+   Crease strength: surfaceScale in the encoded SVG below (higher = deeper). To use a photo instead, set paper: 'images/your-file.jpg' on the style in config.js. */
+:root {
+  --paper-texture:
+    radial-gradient(ellipse at center, transparent 50%, rgba(110, 72, 30, 0.38) 100%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='300'%3E%3Cfilter id='g' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' seed='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.35  0 0 0 0 0.27  0 0 0 0 0.18  0 0 0 0.55 -0.12'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='900' height='900'%3E%3Cfilter id='w' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.007 0.011' numOctaves='6' seed='11' stitchTiles='stitch'/%3E%3CfeDiffuseLighting lighting-color='%23fff' surfaceScale='8'%3E%3CfeDistantLight azimuth='225' elevation='52'/%3E%3C/feDiffuseLighting%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23w)'/%3E%3C/svg%3E"),
+    linear-gradient(rgba(226, 198, 154, 0.34), rgba(226, 198, 154, 0.34));
+  --paper-size: 100% 100%, 300px 300px, 900px 900px, 100% 100%;
+}
+body.paper .stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+  mix-blend-mode: multiply;
+  background: var(--paper-texture);
+  background-size: var(--paper-size);
+}
+
 /* Floating controls */
 .map-controls {
   position: absolute;
