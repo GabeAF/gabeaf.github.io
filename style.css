@@ -78,6 +78,9 @@ button { font: inherit; }
   color: var(--fg);
   font-size: 0.92rem;
 }
+/* Google's search box (a web component). It follows the system light/dark setting like the rest of the sidebar. */
+.search-box gmp-place-autocomplete { display: block; width: 100%; color-scheme: light dark; }
+
 #search:focus {
   outline: none;
   border-color: var(--accent);
