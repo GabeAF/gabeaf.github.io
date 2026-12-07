@@ -22,13 +22,16 @@ window.ATLAS_CONFIG = {
     //   scheme    'dark' or 'light' locks the style (and hides Google's own mode/type controls),
     //             'auto' follows the visitor's system and keeps Google's dark/light control
     //   grid      true = show the faint HUD grid over the map (DEFCON only)
-    //   overlays  true = coastlines, borders, state lines and city lights; false = plain Google map
+    //   paper     true = wrinkled-paper texture over the map; or 'images/paper.jpg' to use your own image
+    //   overlays  true = coastlines, borders, state lines and city lights; false = plain Google map;
+    //             or an object to adjust them for this style: { lineColor: '#5a4636', glow: false, urbanAreas: false }
     //   mapOptions    (optional) extra settings for this style's flat map, e.g. { mapTypeControl: true }
     //   globeOptions  (optional) extra settings for its globe, e.g. { defaultUIHidden: false } to bring back Google's buttons
     styles: [
       { id: 'light',  name: 'Light',  mapId: 'DEMO_MAP_ID',              scheme: 'light', overlays: false },
       { id: 'dark',   name: 'Dark',   mapId: 'DEMO_MAP_ID',              scheme: 'dark',  overlays: false },
-      { id: 'paper',  name: 'Paper',  mapId: '4bb5782c897c37ecf8af0b19', scheme: 'light', overlays: false },
+      { id: 'paper',  name: 'Paper',  mapId: '4bb5782c897c37ecf8af0b19', scheme: 'light', paper: true,
+        overlays: { lineColor: '#5a4636', glow: false, urbanAreas: false } },   // antique-map brown lines, no glow, no city lights
       { id: 'defcon', name: 'DEFCON', mapId: '4bb5782c897c37ecf8af0b19', scheme: 'dark',  overlays: true, grid: true }
     ],
     defaultStyle: 'defcon',
