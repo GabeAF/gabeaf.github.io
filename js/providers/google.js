@@ -1285,6 +1285,45 @@ function overlayConfig(config, style) {
   return { ...config, google };
 }
 
+/* ---------- Place search (Places API (New) autocomplete) ---------- */
+
+/**
+ * Puts Google's search box into `host`. Picking a suggestion calls onPick with
+ * { name, address, lat, lng, viewport } (viewport is {south, west, north, east} or null).
+ * Needs "Places API (New)" enabled for the API key's project.
+ */
+export async function createSearch(host, { onPick }) {
+  const maps = window.google?.maps;
+  if (!maps?.importLibrary) throw new Error('Google Maps is not loaded yet');
+  const { PlaceAutocompleteElement } = await maps.importLibrary('places');
+  const el = new PlaceAutocompleteElement({ placeholder: 'Search the map…' });
+  el.addEventListener('gmp-select', async event => {
+    try {
+      const place = event.placePrediction.toPlace();
+      await place.fetchFields({ fields: ['displayName', 'formattedAddress', 'location', 'viewport'] });
+      if (!place.location) return;
+      onPick({
+        name: place.displayName || '',
+        address: place.formattedAddress || '',
+        lat: place.location.lat(),
+        lng: place.location.lng(),
+        viewport: place.viewport ? place.viewport.toJSON() : null
+      });
+    } catch (err) {
+      console.warn('Place search failed:', err);
+    }
+  });
+  host.replaceChildren(el);
+  return el;
+}
+
+/** Camera distance (metres) that frames a place on the globe. */
+function rangeForViewport(vp) {
+  if (!vp) return 4000;
+  const diagKm = haversineKm(vp.south, vp.west, vp.north, vp.east);
+  return Math.max(1500, Math.min(18000000, diagKm * 1000 * 1.6));
+}
+
 export async function create(container, opts) {
   reportError = opts.onError;
   const maps = await loadGoogle(opts.config.google.apiKey);
@@ -1313,6 +1352,7 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
   });
 
   const cleanupLines = style.overlays ? addFlatLineLayers(map, maps, overlayConfig(config, style), dark) : () => {};
+  let searchPin = null;
 
   const byId = new globalThis.Map();
   for (const p of points) {
@@ -1350,8 +1390,20 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
         map.setZoom(pts.length ? 6 : 2);
       }
     },
+    flyTo(place) {
+      if (searchPin) searchPin.map = null;
+      searchPin = new AdvancedMarkerElement({
+        map,
+        position: { lat: place.lat, lng: place.lng },
+        title: place.name || place.address,
+        content: new PinElement({ background: '#ffffff', borderColor: '#1a73e8', glyphColor: '#1a73e8' })
+      });
+      if (place.viewport) map.fitBounds(place.viewport, 40);
+      else { map.panTo({ lat: place.lat, lng: place.lng }); map.setZoom(Math.max(map.getZoom() ?? 2, 13)); }
+    },
     destroy() {
       cleanupLines();
+      if (searchPin) searchPin.map = null;
       for (const m of byId.values()) m.map = null;
       maps.event.clearInstanceListeners(map);
     }
@@ -1380,6 +1432,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
   container.appendChild(globe);
 
   const cleanupLines = style.overlays ? addGlobeLineLayers(globe, Polyline3DElement, overlayConfig(config, style), dark, Polygon3DElement) : () => {};
+  let searchPin = null;
 
   const byId = new Map();
   for (const p of points) {
@@ -1421,8 +1474,20 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
         durationMillis: 1
       });
     },
+    flyTo(place) {
+      searchPin?.remove();
+      searchPin = new Marker3DInteractiveElement({ position: { lat: place.lat, lng: place.lng }, title: place.name || place.address });
+      searchPin.append(new PinElement({ background: '#ffffff', borderColor: '#1a73e8', glyphColor: '#1a73e8' }));
+      globe.append(searchPin);
+      const range = rangeForViewport(place.viewport);
+      globe.flyCameraTo({
+        endCamera: { center: { lat: place.lat, lng: place.lng, altitude: 0 }, range, tilt: range > 2000000 ? 0 : 40, heading: 0 },
+        durationMillis: 2500
+      });
+    },
     destroy() {
       cleanupLines();
+      searchPin?.remove();
       globe.remove();
     }
   };
