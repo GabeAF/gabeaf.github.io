@@ -179,6 +179,8 @@ function getLineLayerConfig(config, dark, layer) {
     fadeStartRange: own.fadeStartRange ?? layer.fade?.fadeStartRange ?? c.fadeStartRange ?? 600000,
     fadeEndRange: own.fadeEndRange ?? layer.fade?.fadeEndRange ?? c.fadeEndRange ?? 140000,
     opacitySteps: c.opacitySteps ?? 4,
+    flatSimplify: c.flatSimplify !== false,     // flat map: use lighter copies of the lines while zoomed out
+    flatSimplifyPx: c.flatSimplifyPx ?? 0.6,    // ...never straying more than this many screen pixels from the real line
     minZoom: c.minZoom ?? null,                 // flat map: hide the layer when zoomed out past this
     globeMaxRange: c.globeMaxRange ?? null,     // globe: hide the layer when further away than this (metres)
 
@@ -361,6 +363,71 @@ function extractLinePaths(geojson) {
   return mergeConnectedPaths(paths);
 }
 
+/* ---------- Flat map: lighter lines while zoomed out ---------- */
+
+const mercatorY = lat => {
+  const clamped = Math.max(-85, Math.min(85, lat)) * Math.PI / 180;
+  return Math.log(Math.tan(Math.PI / 4 + clamped / 2)) * 180 / Math.PI;
+};
+
+/** Douglas-Peucker: drops points that are within `tol` degrees (flat-map screen space) of the line they sit on. */
+function simplifyLine(coords, tol) {
+  const n = coords.length;
+  if (n < 3 || tol <= 0) return coords;
+  const xs = new Float64Array(n), ys = new Float64Array(n);
+  for (let i = 0; i < n; i++) { xs[i] = coords[i][0]; ys[i] = mercatorY(coords[i][1]); }
+  const keep = new Uint8Array(n);
+  keep[0] = keep[n - 1] = 1;
+  const t2 = tol * tol;
+  const stack = [0, n - 1];
+  while (stack.length) {
+    const hi = stack.pop(), lo = stack.pop();
+    const ax = xs[lo], ay = ys[lo], dx = xs[hi] - ax, dy = ys[hi] - ay;
+    const len2 = dx * dx + dy * dy;
+    let maxD = 0, idx = -1;
+    for (let i = lo + 1; i < hi; i++) {
+      let t = len2 === 0 ? 0 : ((xs[i] - ax) * dx + (ys[i] - ay) * dy) / len2;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = xs[i] - (ax + t * dx), ey = ys[i] - (ay + t * dy);
+      const d2 = ex * ex + ey * ey;
+      if (d2 > maxD) { maxD = d2; idx = i; }
+    }
+    if (idx > 0 && maxD > t2) { keep[idx] = 1; stack.push(lo, idx, idx, hi); }
+  }
+  const out = [];
+  for (let i = 0; i < n; i++) if (keep[i]) out.push(coords[i]);
+  return out;
+}
+
+/** A copy of a line GeoJSON with every line simplified by `tol` degrees. */
+function simplifyGeoJson(geojson, tol) {
+  const features = [];
+  const lineGeom = geom => {
+    if (!geom) return;
+    if (geom.type === 'LineString' && Array.isArray(geom.coordinates)) {
+      const c = simplifyLine(geom.coordinates, tol);
+      if (c.length >= 2) features.push({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: c } });
+    } else if (geom.type === 'MultiLineString' && Array.isArray(geom.coordinates)) {
+      const lines = geom.coordinates.map(l => simplifyLine(l, tol)).filter(l => l.length >= 2);
+      if (lines.length) features.push({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: lines } });
+    } else if (geom.type === 'GeometryCollection' && Array.isArray(geom.geometries)) {
+      geom.geometries.forEach(lineGeom);
+    }
+  };
+  if (geojson?.type === 'FeatureCollection' && Array.isArray(geojson.features)) geojson.features.forEach(f => lineGeom(f?.geometry));
+  else if (geojson?.type === 'Feature') lineGeom(geojson.geometry);
+  else lineGeom(geojson);
+  return { type: 'FeatureCollection', features };
+}
+
+// Zoomed out, a screen pixel covers a lot of map, so most of a long coastline's points land on top of
+// each other. Below these zooms the lines are drawn from lighter copies; from zoom 6 up, the full detail.
+const FLAT_DETAIL_BANDS = [{ below: 4, atZoom: 4 }, { below: 6, atZoom: 6 }];
+const flatBandFor = zoom => {
+  for (let i = 0; i < FLAT_DETAIL_BANDS.length; i++) if (zoom < FLAT_DETAIL_BANDS[i].below) return i + 1;
+  return 0;   // 0 = full detail
+};
+
 /* ---------- Flat map: line layers ---------- */
 
 /** A solid line with a wide faint copy underneath (the glow), as two Data layers. */
@@ -404,10 +471,40 @@ function createSolidFlatOverlay(map, maps, cfg) {
     }
   }
 
-  function load(geojson) {
+  // Detail band 0 is the full file; higher bands are lighter copies for lower zoom levels.
+  let fullGeo = null;
+  let band = null;
+  const bandCache = new globalThis.Map();
+
+  function geoFor(b) {
+    if (b === 0 || !cfg.flatSimplify) return fullGeo;
+    if (!bandCache.has(b)) {
+      const tol = cfg.flatSimplifyPx * 360 / (256 * 2 ** FLAT_DETAIL_BANDS[b - 1].atZoom);   // degrees per screen pixel at that zoom
+      bandCache.set(b, simplifyGeoJson(fullGeo, tol));
+    }
+    return bandCache.get(b);
+  }
+
+  function showBand(b) {
+    band = b;
+    const geo = geoFor(b);
+    mainLayer.addGeoJson(geo);
+    if (glowLayer) glowLayer.addGeoJson(geo);
+  }
+
+  function setDetail(zoom) {
+    if (disposed || !loaded) return;
+    const b = cfg.flatSimplify ? flatBandFor(zoom) : 0;
+    if (b === band) return;
+    clearDataLayer(mainLayer);
+    if (glowLayer) clearDataLayer(glowLayer);
+    showBand(b);
+  }
+
+  function load(geojson, zoom = 2) {
     if (disposed || loaded) return;
-    mainLayer.addGeoJson(geojson);
-    if (glowLayer) glowLayer.addGeoJson(geojson);
+    fullGeo = geojson;
+    showBand(cfg.flatSimplify ? flatBandFor(zoom) : 0);
     loaded = true;
   }
 
@@ -419,9 +516,11 @@ function createSolidFlatOverlay(map, maps, cfg) {
     }
     mainLayer.setMap(null);
     clearDataLayer(mainLayer);
+    bandCache.clear();
+    fullGeo = null;
   }
 
-  return { load, setOpacity, destroy };
+  return { load, setOpacity, setDetail, destroy };
 }
 
 /**
@@ -576,20 +675,37 @@ function addFlatLineLayer(map, maps, cfg) {
   fetchLineData(cfg.urls)
     .then(geojson => {
       if (disposed) return;
-      overlay.load(geojson);
+      overlay.load(geojson, map.getZoom() ?? 2);
       overlay.setOpacity(factorForZoom(), true);
     })
     .catch(err => {
       if (!disposed) console.warn(`[${cfg.key}] Failed to load lines from "${cfg.urls.join('", "')}":`, err);
     });
 
-  const zoomListener = map.addListener('zoom_changed', () => {
-    if (!disposed) overlay.setOpacity(factorForZoom());
-  });
+  // Zoom events arrive in a stream while a gesture runs. Restyling big line layers on every one is
+  // costly, so updates are limited to a few per second, with a final one when the zoom settles.
+  const MIN_GAP_MS = 150;
+  let timer = null;
+  let lastRun = 0;
+  const run = () => {
+    timer = null;
+    lastRun = Date.now();
+    if (disposed) return;
+    overlay.setDetail?.(map.getZoom() ?? 2);
+    overlay.setOpacity(factorForZoom());
+  };
+  const onZoom = () => {
+    if (disposed || timer !== null) return;
+    timer = setTimeout(run, Math.max(0, MIN_GAP_MS - (Date.now() - lastRun)));
+  };
+  const zoomListener = map.addListener('zoom_changed', onZoom);
+  const idleListener = map.addListener('idle', onZoom);
 
   return () => {
     disposed = true;
+    if (timer !== null) clearTimeout(timer);
     maps.event.removeListener(zoomListener);
+    maps.event.removeListener(idleListener);
     overlay.destroy();
   };
 }
