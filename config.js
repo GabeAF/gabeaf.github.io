@@ -49,6 +49,12 @@ window.ATLAS_CONFIG = {
       fadeEndRange: 140000,
       opacitySteps: 8,
       globeMinPieceSize: 3   // globe: skip pieces smaller than this many screen pixels (was 2; higher = lighter)
+      // flatSimplify: true   // flat map: lighter copies of the lines while zoomed out (off by default; it did not help)
+    },
+
+    // State lines: no glow (fewer layers to draw), still half the stroke of the borders.
+    subdivisions: {
+      glowOpacity: 0
     },
 
     // Filled city areas (js/providers/data/ne_50m_urban_areas.json): yellow "city lights",
