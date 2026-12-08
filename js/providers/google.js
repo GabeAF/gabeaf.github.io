@@ -1317,11 +1317,27 @@ export async function createSearch(host, { onPick }) {
   return el;
 }
 
+// How the search result is framed, and how long its pin stays.
+const SEARCH_TIGHTEN = 0.12;        // flat map: trims this share off each side of the place's area, so the view is a bit closer (about +0.4 zoom)
+const SEARCH_POINT_ZOOM = 14;       // flat map: zoom for a result that has no area
+const SEARCH_GLOBE_RANGE = 1.15;    // globe: camera distance as a multiple of the place's size (lower = closer)
+const PIN_HOLD_MS = 1000;           // the pin stays fully visible this long after the camera arrives...
+const PIN_FADE_MS = 1000;           // ...then fades out over this long and is removed
+
 /** Camera distance (metres) that frames a place on the globe. */
 function rangeForViewport(vp) {
-  if (!vp) return 4000;
+  if (!vp) return 3000;
   const diagKm = haversineKm(vp.south, vp.west, vp.north, vp.east);
-  return Math.max(1500, Math.min(18000000, diagKm * 1000 * 1.6));
+  return Math.max(1100, Math.min(18000000, diagKm * 1000 * SEARCH_GLOBE_RANGE));
+}
+
+/** The place's area with a little trimmed off each side. */
+function tightenViewport(vp) {
+  const dLat = (vp.north - vp.south) * SEARCH_TIGHTEN;
+  let spanLng = vp.east - vp.west;
+  if (spanLng < 0) spanLng += 360;
+  const dLng = spanLng * SEARCH_TIGHTEN;
+  return { south: vp.south + dLat, north: vp.north - dLat, west: vp.west + dLng, east: vp.east - dLng };
 }
 
 export async function create(container, opts) {
@@ -1353,6 +1369,12 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
 
   const cleanupLines = style.overlays ? addFlatLineLayers(map, maps, overlayConfig(config, style), dark) : () => {};
   let searchPin = null;
+  let pinTimers = [];
+  function clearSearchPin() {
+    pinTimers.forEach(clearTimeout);
+    pinTimers = [];
+    if (searchPin) { searchPin.map = null; searchPin = null; }
+  }
 
   const byId = new globalThis.Map();
   for (const p of points) {
@@ -1391,19 +1413,35 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
       }
     },
     flyTo(place) {
-      if (searchPin) searchPin.map = null;
+      clearSearchPin();
+      const pin = new PinElement({ background: '#ffffff', borderColor: '#1a73e8', glyphColor: '#1a73e8' });
       searchPin = new AdvancedMarkerElement({
         map,
         position: { lat: place.lat, lng: place.lng },
         title: place.name || place.address,
-        content: new PinElement({ background: '#ffffff', borderColor: '#1a73e8', glyphColor: '#1a73e8' })
+        content: pin
       });
-      if (place.viewport) map.fitBounds(place.viewport, 40);
-      else { map.panTo({ lat: place.lat, lng: place.lng }); map.setZoom(Math.max(map.getZoom() ?? 2, 13)); }
+      if (place.viewport) map.fitBounds(tightenViewport(place.viewport), 0);
+      else { map.panTo({ lat: place.lat, lng: place.lng }); map.setZoom(Math.max(map.getZoom() ?? 2, SEARCH_POINT_ZOOM)); }
+
+      // Once the map has settled on the place: hold the pin, fade it, remove it.
+      let started = false;
+      const arrived = () => {
+        if (started) return;
+        started = true;
+        pinTimers.push(setTimeout(() => {
+          const el = pin.element ?? pin;
+          el.style.transition = `opacity ${PIN_FADE_MS}ms ease`;
+          el.style.opacity = '0';
+        }, PIN_HOLD_MS));
+        pinTimers.push(setTimeout(clearSearchPin, PIN_HOLD_MS + PIN_FADE_MS + 50));
+      };
+      maps.event.addListenerOnce(map, 'idle', arrived);
+      pinTimers.push(setTimeout(arrived, 1500));     // in case the map was already there and never goes idle
     },
     destroy() {
       cleanupLines();
-      if (searchPin) searchPin.map = null;
+      clearSearchPin();
       for (const m of byId.values()) m.map = null;
       maps.event.clearInstanceListeners(map);
     }
@@ -1433,6 +1471,18 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
 
   const cleanupLines = style.overlays ? addGlobeLineLayers(globe, Polyline3DElement, overlayConfig(config, style), dark, Polygon3DElement) : () => {};
   let searchPin = null;
+  let pinTimers = [];
+  const searchPinGraphic = alpha => new PinElement({
+    background: `rgba(255, 255, 255, ${alpha})`,
+    borderColor: `rgba(26, 115, 232, ${alpha})`,
+    glyphColor: `rgba(26, 115, 232, ${alpha})`
+  });
+  function clearSearchPin() {
+    pinTimers.forEach(clearTimeout);
+    pinTimers = [];
+    searchPin?.remove();
+    searchPin = null;
+  }
 
   const byId = new Map();
   for (const p of points) {
@@ -1475,19 +1525,38 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
       });
     },
     flyTo(place) {
-      searchPin?.remove();
+      clearSearchPin();
       searchPin = new Marker3DInteractiveElement({ position: { lat: place.lat, lng: place.lng }, title: place.name || place.address });
-      searchPin.append(new PinElement({ background: '#ffffff', borderColor: '#1a73e8', glyphColor: '#1a73e8' }));
+      searchPin.append(searchPinGraphic(1));
       globe.append(searchPin);
       const range = rangeForViewport(place.viewport);
       globe.flyCameraTo({
         endCamera: { center: { lat: place.lat, lng: place.lng, altitude: 0 }, range, tilt: range > 2000000 ? 0 : 40, heading: 0 },
         durationMillis: 2500
       });
+
+      // Once the camera has arrived: hold the pin, fade it in a few steps, remove it.
+      // (A 3D marker can't be faded with CSS, so the pin is redrawn a little more transparent each step.)
+      const pin = searchPin;
+      let started = false;
+      const arrived = () => {
+        globe.removeEventListener('gmp-animationend', arrived);
+        if (started || pin !== searchPin) return;
+        started = true;
+        const steps = 5;
+        for (let i = 1; i <= steps; i++) {
+          pinTimers.push(setTimeout(() => {
+            if (i === steps) clearSearchPin();
+            else pin.replaceChildren(searchPinGraphic(1 - i / steps));
+          }, PIN_HOLD_MS + (PIN_FADE_MS * i) / steps));
+        }
+      };
+      globe.addEventListener('gmp-animationend', arrived);
+      pinTimers.push(setTimeout(arrived, 3500));     // in case the end-of-flight event doesn't arrive
     },
     destroy() {
       cleanupLines();
-      searchPin?.remove();
+      clearSearchPin();
       globe.remove();
     }
   };
