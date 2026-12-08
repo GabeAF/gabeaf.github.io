@@ -1322,7 +1322,8 @@ const SEARCH_TIGHTEN = 0.12;        // flat map: trims this share off each side 
 const SEARCH_POINT_ZOOM = 14;       // flat map: zoom for a result that has no area
 const SEARCH_GLOBE_RANGE = 1.15;    // globe: camera distance as a multiple of the place's size (lower = closer)
 const PIN_HOLD_MS = 1000;           // the pin stays fully visible this long after the camera arrives...
-const PIN_FADE_MS = 1000;           // ...then fades out over this long and is removed
+const PIN_FADE_MS = 500;            // ...then fades out over this long and is removed
+const PIN_FADE_STEPS = 15;          // globe only: the pin is redrawn this many times while fading (the flat map fades smoothly)
 
 /** Camera distance (metres) that frames a place on the globe. */
 function rangeForViewport(vp) {
@@ -1543,7 +1544,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
         globe.removeEventListener('gmp-animationend', arrived);
         if (started || pin !== searchPin) return;
         started = true;
-        const steps = 5;
+        const steps = PIN_FADE_STEPS;
         for (let i = 1; i <= steps; i++) {
           pinTimers.push(setTimeout(() => {
             if (i === steps) clearSearchPin();
