@@ -121,7 +121,7 @@ button { font: inherit; }
   border: 1px solid transparent;
 }
 .poi-list li:hover, .poi-list li:focus, .poi-list li.selected {
-  background: var(--hover);
+  background: #eceff1;
   border-color: rgba(0, 229, 184, 0.22);
   outline: none;
 }
@@ -198,7 +198,7 @@ body.paper .stage::before {
   pointer-events: none;
   z-index: 4;
   mix-blend-mode: multiply;
-  opacity: 0.5;   /* overall strength of the paper effect (1 = full) */
+  opacity: 0.25;   /* overall strength of the paper effect (1 = full) */
   background: var(--paper-texture);
   background-size: var(--paper-size);
 }
@@ -301,7 +301,7 @@ body.paper .stage::before {
 }
 .card a { color: var(--accent); }
 .card pre {
-  background: var(--hover);
+  background: #eceff1;
   border: 1px solid var(--border);
   padding: 8px; border-radius: 6px;
   font-family: var(--mono);
@@ -327,7 +327,7 @@ body.paper .stage::before {
   margin-left: -9px;
   border: 9px solid transparent;
   border-bottom: 0;
-  border-top-color: var(--bg);
+  border-top-color: #fff;
 }
 .pp {
   position: relative;
@@ -335,9 +335,9 @@ body.paper .stage::before {
   max-width: calc(100vw - 40px);
   max-height: 420px;
   overflow-y: auto;
-  background: var(--bg);
-  color: var(--fg);
-  border: 1px solid var(--border);
+  background: #fff;
+  color: #1f2328;
+  border: 1px solid #d0d7de;
   border-radius: 8px;
   font-size: 0.88rem;
   line-height: 1.35;
@@ -356,7 +356,7 @@ body.paper .stage::before {
   position: relative;
   overflow: hidden;
   border-radius: 8px 8px 0 0;
-  background: var(--hover);
+  background: #eceff1;
 }
 .pp-photo { position: relative; margin: 0; }
 .pp-arrow {
@@ -384,10 +384,10 @@ body.paper .stage::before {
 .pp-name { margin: 0 0 4px; font-family: var(--mono); font-size: 0.98rem; letter-spacing: 0.02em; }
 .pp-rating { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
 .pp-stars { color: #f5a623; letter-spacing: 1px; }
-.pp-count, .pp-kind, .pp-address { color: var(--muted); }
+.pp-count, .pp-kind, .pp-address { color: #5f6368; }
 .pp-address { margin-top: 2px; }
 .pp-links { display: flex; gap: 14px; margin-top: 8px; }
-.pp-links a, .pp a { color: var(--accent); }
+.pp-links a, .pp a { color: #1a73e8; }
 /* Inside Google's own white 3D popover the colours must not follow the system dark mode. */
 .pp--bare { width: 280px; max-height: none; overflow: visible; background: transparent; border: none; color: #1f2328; }
 .pp--bare .pp-photos { border-radius: 6px; }
