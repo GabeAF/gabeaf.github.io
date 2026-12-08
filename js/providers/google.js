@@ -1532,7 +1532,8 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
       globe.append(searchPin);
       const range = rangeForViewport(place.viewport);
       globe.flyCameraTo({
-        endCamera: { center: { lat: place.lat, lng: place.lng, altitude: 0 }, range, tilt: range > 2000000 ? 0 : 40, heading: 0 },
+        // The tilt is left as it is (heading still resets to north-up); only the target and distance change.
+        endCamera: { center: { lat: place.lat, lng: place.lng, altitude: 0 }, range, tilt: globe.tilt ?? 0, heading: 0 },
         durationMillis: 2500
       });
 
