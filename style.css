@@ -353,13 +353,25 @@ body.paper .stage::before {
 }
 .pp-close:hover { background: rgba(0, 0, 0, 0.8); }
 .pp-photos {
-  display: flex;
-  overflow-x: auto;
-  scroll-snap-type: x mandatory;
+  position: relative;
+  overflow: hidden;
   border-radius: 8px 8px 0 0;
   background: var(--hover);
 }
-.pp-photo { position: relative; flex: 0 0 100%; margin: 0; scroll-snap-align: start; }
+.pp-photo { position: relative; margin: 0; }
+.pp-arrow {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  width: 28px; height: 28px; padding: 0 0 3px; border: none; border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55); color: #fff; font-size: 1.2rem; line-height: 1; cursor: pointer;
+}
+.pp-arrow[hidden] { display: none; }
+.pp-arrow:hover { background: rgba(0, 0, 0, 0.8); }
+.pp-prev { left: 6px; }
+.pp-next { right: 6px; }
+.pp-counter {
+  position: absolute; top: 6px; left: 6px; padding: 1px 7px; border-radius: 10px;
+  background: rgba(0, 0, 0, 0.55); color: #fff; font-size: 0.66rem;
+}
 .pp-photo img { display: block; width: 100%; height: 160px; object-fit: cover; }
 .pp-photo figcaption {
   position: absolute; left: 0; right: 0; bottom: 0;
