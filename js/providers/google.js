@@ -1396,26 +1396,50 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose } = {}) {
 
   const photos = (place.photos || []).slice(0, maxPhotos);
   if (photos.length) {
-    const strip = el('div', 'pp-photos');
-    for (const photo of photos) {
-      let url;
-      try { url = photo.getURI({ maxWidth: 560, maxHeight: 360 }); } catch { continue; }
-      if (!safeUrl(url)) continue;
-      const fig = el('figure', 'pp-photo');
-      const img = el('img');
-      img.src = url;
-      img.alt = place.displayName || 'Photo of the place';
-      img.loading = 'lazy';
-      fig.append(img);
+    // One photo at a time: a photo's image is only requested (and billed) when it is first shown.
+    const box = el('div', 'pp-photos');
+    const fig = el('figure', 'pp-photo');
+    const img = el('img');
+    img.alt = place.displayName || 'Photo of the place';
+    const cap = el('figcaption');
+    fig.append(img, cap);
+    box.append(fig);
+    const urls = [];
+    let index = 0;
+    const show = i => {
+      index = i;
+      const photo = photos[i];
+      if (urls[i] === undefined) {
+        try { urls[i] = photo.getURI({ maxWidth: 560, maxHeight: 360 }); } catch { urls[i] = null; }
+        if (!safeUrl(urls[i])) urls[i] = null;
+      }
+      if (urls[i]) img.src = urls[i];
+      cap.replaceChildren();
       const by = photo.authorAttributions?.[0];
       if (by?.displayName) {
-        const cap = el('figcaption', null, 'Photo: ');
-        cap.append(by.uri && safeUrl(by.uri) ? externalLink(by.uri, by.displayName) : document.createTextNode(by.displayName));
-        fig.append(cap);
+        cap.append('Photo: ', by.uri && safeUrl(by.uri) ? externalLink(by.uri, by.displayName) : document.createTextNode(by.displayName));
       }
-      strip.append(fig);
+      if (counter) counter.textContent = `${i + 1} / ${photos.length}`;
+      if (prev) prev.hidden = i === 0;
+      if (next) next.hidden = i === photos.length - 1;
+    };
+    let prev = null, next = null, counter = null;
+    if (photos.length > 1) {
+      const arrow = (cls, label, glyph, step) => {
+        const b = el('button', `pp-arrow ${cls}`, glyph);
+        b.type = 'button';
+        b.setAttribute('aria-label', label);
+        b.addEventListener('click', ev => { ev.stopPropagation(); show(Math.min(photos.length - 1, Math.max(0, index + step))); });
+        box.append(b);
+        return b;
+      };
+      prev = arrow('pp-prev', 'Previous photo', '‹', -1);
+      next = arrow('pp-next', 'Next photo', '›', 1);
+      counter = el('span', 'pp-counter');
+      box.append(counter);
     }
-    if (strip.childElementCount) card.append(strip);
+    show(0);
+    card.append(box);
   }
 
   const body = el('div', 'pp-body');
