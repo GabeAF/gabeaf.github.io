@@ -317,6 +317,72 @@ body.paper .stage::before {
 }
 .card .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
 
+/* ---------- Place popup (click a Google place) ---------- */
+/* On the flat map the card sits in a marker, so it hangs above the place with a small tail. */
+.pp-wrap { position: relative; width: max-content; margin-bottom: 12px; filter: drop-shadow(0 4px 14px rgba(0, 0, 0, 0.35)); }
+.pp-wrap::after {
+  content: "";
+  position: absolute;
+  left: 50%; bottom: -9px;
+  margin-left: -9px;
+  border: 9px solid transparent;
+  border-bottom: 0;
+  border-top-color: var(--bg);
+}
+.pp {
+  position: relative;
+  width: 300px;
+  max-width: calc(100vw - 40px);
+  max-height: 420px;
+  overflow-y: auto;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.88rem;
+  line-height: 1.35;
+  text-align: left;
+  cursor: default;
+}
+.pp-close {
+  position: absolute; top: 6px; right: 6px; z-index: 2;
+  width: 24px; height: 24px; padding: 0;
+  border: none; border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55); color: #fff;
+  font-size: 0.8rem; cursor: pointer;
+}
+.pp-close:hover { background: rgba(0, 0, 0, 0.8); }
+.pp-photos {
+  display: flex;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  border-radius: 8px 8px 0 0;
+  background: var(--hover);
+}
+.pp-photo { position: relative; flex: 0 0 100%; margin: 0; scroll-snap-align: start; }
+.pp-photo img { display: block; width: 100%; height: 160px; object-fit: cover; }
+.pp-photo figcaption {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  padding: 2px 8px;
+  background: rgba(0, 0, 0, 0.5); color: #fff;
+  font-size: 0.66rem;
+}
+.pp-photo figcaption a { color: #fff; }
+.pp-body { padding: 10px 12px 12px; }
+.pp-name { margin: 0 0 4px; font-family: var(--mono); font-size: 0.98rem; letter-spacing: 0.02em; }
+.pp-rating { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
+.pp-stars { color: #f5a623; letter-spacing: 1px; }
+.pp-count, .pp-kind, .pp-address { color: var(--muted); }
+.pp-address { margin-top: 2px; }
+.pp-links { display: flex; gap: 14px; margin-top: 8px; }
+.pp-links a, .pp a { color: var(--accent); }
+/* Inside Google's own white 3D popover the colours must not follow the system dark mode. */
+.pp--bare { width: 280px; max-height: none; overflow: visible; background: transparent; border: none; color: #1f2328; }
+.pp--bare .pp-photos { border-radius: 6px; }
+.pp--bare .pp-count, .pp--bare .pp-kind, .pp--bare .pp-address { color: #5f6368; }
+.pp--bare .pp-links a, .pp--bare a { color: #1a73e8; }
+.pp--bare .pp-body { padding: 8px 2px 2px; }
+
 /* ---------- Mobile ---------- */
 .mobile-only { display: none; }
 
