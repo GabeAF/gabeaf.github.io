@@ -152,6 +152,7 @@ function selectPlace(id, { fly = false } = {}) {
   if (!p) return;
   if (state.picking) return;          // clicks place pins, not select, while picking
   state.selectedId = id;
+  adapter?.closePlacePopup?.();
   sidebar.classList.remove('open');
   showCard(placeHtml(p));
   history.replaceState(null, '', location.pathname + location.search + '#' + id);
@@ -293,6 +294,8 @@ async function activate(extraNote) {
       dark: style.scheme === 'dark' ? true : style.scheme === 'light' ? false : prefersDark(),
       onSelect: id => selectPlace(id),
       onMapClick,
+      canInspectPlaces: () => !state.picking,   // while picking coordinates, clicks pick instead of opening place popups
+      onPlaceOpen: closeCard,
       onError: msg => { if (seq === switchSeq) notice(msg, { error: true, persist: true }); }
     });
     if (seq !== switchSeq) { a.destroy(); return; }   // the person switched again meanwhile
