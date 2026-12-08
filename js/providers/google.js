@@ -1,6 +1,6 @@
 // Google Maps via the Maps JavaScript API — flat map (google.maps.Map)
 // and 3D globe (Map3DElement from the "maps3d" library).
-import { centerOf } from '../util.js';
+import { centerOf, safeUrl } from '../util.js';
 
 let googlePromise = null;
 let reportError = () => {};
@@ -1341,6 +1341,110 @@ function tightenViewport(vp) {
   return { south: vp.south + dLat, north: vp.north - dLat, west: vp.west + dLng, east: vp.east - dLng };
 }
 
+/* ---------- Place popup (click a Google place: restaurant, museum, ...) ---------- */
+
+// Only what the card shows is requested, because Google bills Place Details by the fields asked for.
+const PLACE_FIELDS = ['displayName', 'formattedAddress', 'location', 'rating', 'userRatingCount', 'photos',
+  'googleMapsURI', 'websiteURI', 'priceLevel', 'primaryTypeDisplayName'];
+const PRICE_LABEL = { INEXPENSIVE: '$', MODERATE: '$$', EXPENSIVE: '$$$', VERY_EXPENSIVE: '$$$$' };
+
+// A place clicked twice is not fetched (or billed) twice.
+const placeCache = new globalThis.Map();
+function getPlace(id, fetchIt) {
+  if (placeCache.has(id)) return placeCache.get(id);
+  const promise = fetchIt().catch(err => { placeCache.delete(id); throw err; });
+  placeCache.set(id, promise);
+  if (placeCache.size > 80) placeCache.delete(placeCache.keys().next().value);
+  return promise;
+}
+
+function placePopupSettings(config) {
+  const pc = config.google?.placePopup || {};
+  return { enabled: pc.enabled !== false, maxPhotos: Math.max(0, Math.min(8, Math.round(pc.maxPhotos ?? 3))) };
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function externalLink(href, text) {
+  const a = el('a', null, text);
+  a.href = href;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  return a;
+}
+
+/**
+ * The popup's content as DOM (built with textContent, never innerHTML). `bare` drops the card's own
+ * frame and close button, for use inside Google's 3D popover, which has its own.
+ */
+function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose } = {}) {
+  const card = el('div', bare ? 'pp pp--bare' : 'pp');
+  card.addEventListener('click', ev => ev.stopPropagation());
+
+  if (!bare && onClose) {
+    const close = el('button', 'pp-close', '✕');
+    close.type = 'button';
+    close.setAttribute('aria-label', 'Close');
+    close.addEventListener('click', onClose);
+    card.append(close);
+  }
+
+  const photos = (place.photos || []).slice(0, maxPhotos);
+  if (photos.length) {
+    const strip = el('div', 'pp-photos');
+    for (const photo of photos) {
+      let url;
+      try { url = photo.getURI({ maxWidth: 560, maxHeight: 360 }); } catch { continue; }
+      if (!safeUrl(url)) continue;
+      const fig = el('figure', 'pp-photo');
+      const img = el('img');
+      img.src = url;
+      img.alt = place.displayName || 'Photo of the place';
+      img.loading = 'lazy';
+      fig.append(img);
+      const by = photo.authorAttributions?.[0];
+      if (by?.displayName) {
+        const cap = el('figcaption', null, 'Photo: ');
+        cap.append(by.uri && safeUrl(by.uri) ? externalLink(by.uri, by.displayName) : document.createTextNode(by.displayName));
+        fig.append(cap);
+      }
+      strip.append(fig);
+    }
+    if (strip.childElementCount) card.append(strip);
+  }
+
+  const body = el('div', 'pp-body');
+  body.append(el('h3', 'pp-name', place.displayName || 'Unnamed place'));
+
+  if (typeof place.rating === 'number') {
+    const row = el('div', 'pp-rating');
+    row.append(el('strong', null, place.rating.toFixed(1)));
+    const full = Math.round(place.rating);
+    const stars = el('span', 'pp-stars', '★'.repeat(full) + '☆'.repeat(Math.max(0, 5 - full)));
+    stars.setAttribute('aria-label', `${place.rating.toFixed(1)} out of 5`);
+    row.append(stars);
+    if (place.userRatingCount) row.append(el('span', 'pp-count', `(${Number(place.userRatingCount).toLocaleString()})`));
+    body.append(row);
+  }
+
+  const kind = [place.primaryTypeDisplayName, PRICE_LABEL[place.priceLevel]].filter(Boolean).join(' · ');
+  if (kind) body.append(el('div', 'pp-kind', kind));
+  if (place.formattedAddress) body.append(el('div', 'pp-address', place.formattedAddress));
+
+  const links = el('div', 'pp-links');
+  if (place.googleMapsURI && safeUrl(place.googleMapsURI)) links.append(externalLink(place.googleMapsURI, 'View on Google Maps'));
+  if (place.websiteURI && safeUrl(place.websiteURI)) links.append(externalLink(place.websiteURI, 'Website'));
+  if (links.childElementCount) body.append(links);
+
+  card.append(body);
+  return card;
+}
+
 export async function create(container, opts) {
   reportError = opts.onError;
   const maps = await loadGoogle(opts.config.google.apiKey);
@@ -1348,7 +1452,7 @@ export async function create(container, opts) {
 }
 
 /* ---------- Flat map ---------- */
-async function createFlat(container, maps, { points, config, dark: systemDark, style: styleOpt, onSelect, onMapClick }) {
+async function createFlat(container, maps, { points, config, dark: systemDark, style: styleOpt, onSelect, onMapClick, canInspectPlaces = () => true, onPlaceOpen }) {
   const style = resolveStyle(config, styleOpt, systemDark);
   const dark = style.dark;
   const { Map } = await maps.importLibrary('maps');
@@ -1389,7 +1493,59 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
     byId.set(p.id, marker);
   }
 
+  // Clicking a Google place (a POI icon) opens our own popup above it, in place of Google's info window.
+  const popupCfg = placePopupSettings(config);
+  let popup = null;
+  let popupSeq = 0;
+
+  function closePlacePopup() {
+    popupSeq++;
+    if (popup) { popup.map = null; popup = null; }
+  }
+
+  // Moves the map so the place sits a little below the middle, leaving room for the popup above it.
+  function panToPlace(location) {
+    const projection = map.getProjection?.();
+    const height = container.clientHeight || 700;
+    if (!projection) { map.panTo(location); return; }
+    const zoom = map.getZoom() ?? 12;
+    const world = projection.fromLatLngToPoint(location);
+    const shift = Math.min(170, height * 0.22) / 2 ** zoom;
+    map.panTo(projection.fromPointToLatLng(new maps.Point(world.x, world.y - shift)));
+  }
+
+  async function openPlacePopup(placeId) {
+    const seq = ++popupSeq;
+    try {
+      const { Place } = await maps.importLibrary('places');
+      const place = await getPlace(placeId, async () => {
+        const p = new Place({ id: placeId });
+        await p.fetchFields({ fields: PLACE_FIELDS });
+        return p;
+      });
+      if (seq !== popupSeq || !place.location) return;      // a newer click, or a close, came first
+      if (popup) popup.map = null;
+      onPlaceOpen?.();
+      const wrap = el('div', 'pp-wrap');
+      wrap.append(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, onClose: closePlacePopup }));
+      popup = new AdvancedMarkerElement({
+        map, position: place.location, content: wrap, zIndex: 1000, title: place.displayName || ''
+      });
+      panToPlace(place.location);
+    } catch (err) {
+      console.warn('Could not load place details (is Places API (New) enabled?):', err);
+    }
+  }
+
+  const onKeyDown = ev => { if (ev.key === 'Escape') closePlacePopup(); };
+  document.addEventListener('keydown', onKeyDown);
+
   map.addListener('click', e => {
+    if (e.placeId) {
+      e.stop?.();                                          // no Google info window
+      if (popupCfg.enabled && canInspectPlaces()) { openPlacePopup(e.placeId); return; }
+    }
+    closePlacePopup();
     if (e.latLng) onMapClick({ lat: e.latLng.lat(), lng: e.latLng.lng() });
   });
 
@@ -1440,9 +1596,12 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
       maps.event.addListenerOnce(map, 'idle', arrived);
       pinTimers.push(setTimeout(arrived, 1500));     // in case the map was already there and never goes idle
     },
+    closePlacePopup,
     destroy() {
       cleanupLines();
       clearSearchPin();
+      closePlacePopup();
+      document.removeEventListener('keydown', onKeyDown);
       for (const m of byId.values()) m.map = null;
       maps.event.clearInstanceListeners(map);
     }
@@ -1450,10 +1609,10 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
 }
 
 /* ---------- 3D globe ---------- */
-async function createGlobe(container, maps, { points, config, dark: systemDark, style: styleOpt, onSelect, onMapClick }) {
+async function createGlobe(container, maps, { points, config, dark: systemDark, style: styleOpt, onSelect, onMapClick, canInspectPlaces = () => true, onPlaceOpen }) {
   const style = resolveStyle(config, styleOpt, systemDark);
   const dark = style.dark;
-  const { Map3DElement, Marker3DInteractiveElement, Polyline3DElement, Polygon3DElement } = await maps.importLibrary('maps3d');
+  const { Map3DElement, Marker3DInteractiveElement, Polyline3DElement, Polygon3DElement, PopoverElement } = await maps.importLibrary('maps3d');
   const { PinElement } = await maps.importLibrary('marker');
 
   const start = centerOf(points);
@@ -1496,7 +1655,44 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
     byId.set(p.id, { marker, p });
   }
 
+  // Clicking a Google place opens a popover over it with our card, in place of Google's default one.
+  const popupCfg = placePopupSettings(config);
+  let popover = null;
+  let popupSeq = 0;
+
+  function closePlacePopup() {
+    popupSeq++;
+    if (popover) popover.open = false;
+  }
+
+  async function openPlacePopup(e) {
+    const seq = ++popupSeq;
+    const id = e.placeId;
+    try {
+      const place = await getPlace(id, async () => {
+        const p = await e.fetchPlace();
+        await p.fetchFields({ fields: PLACE_FIELDS });
+        return p;
+      });
+      if (seq !== popupSeq || !place.location) return;
+      if (!popover) {
+        popover = new PopoverElement({ open: false, altitudeMode: 'CLAMP_TO_GROUND' });
+        globe.append(popover);
+      }
+      onPlaceOpen?.();
+      popover.replaceChildren(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, bare: true }));
+      popover.positionAnchor = { lat: place.location.lat(), lng: place.location.lng(), altitude: 0 };
+      popover.open = true;
+    } catch (err) {
+      console.warn('Could not load place details (is Places API (New) enabled?):', err);
+    }
+  }
+
   globe.addEventListener('gmp-click', e => {
+    if (e.placeId) {
+      e.preventDefault?.();                                // no Google default popover
+      if (popupCfg.enabled && PopoverElement && canInspectPlaces()) { openPlacePopup(e); return; }
+    }
     if (e.position) onMapClick({ lat: e.position.lat, lng: e.position.lng });
   });
 
@@ -1556,9 +1752,12 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
       globe.addEventListener('gmp-animationend', arrived);
       pinTimers.push(setTimeout(arrived, 3500));     // in case the end-of-flight event doesn't arrive
     },
+    closePlacePopup,
     destroy() {
       cleanupLines();
       clearSearchPin();
+      popupSeq++;
+      popover?.remove();
       globe.remove();
     }
   };
