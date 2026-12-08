@@ -1360,7 +1360,37 @@ function getPlace(id, fetchIt) {
 
 function placePopupSettings(config) {
   const pc = config.google?.placePopup || {};
-  return { enabled: pc.enabled !== false, maxPhotos: Math.max(0, Math.min(8, Math.round(pc.maxPhotos ?? 3))) };
+  const yelp = typeof pc.yelpWorkerUrl === 'string' ? pc.yelpWorkerUrl.trim().replace(/\/+$/, '') : '';
+  return {
+    enabled: pc.enabled !== false,
+    maxPhotos: Math.max(0, Math.min(8, Math.round(pc.maxPhotos ?? 3))),
+    yelpUrl: /^https:\/\//i.test(yelp) ? yelp : ''
+  };
+}
+
+// Yelp score via the user's Cloudflare Worker. Slow the first time (the Worker runs a scraper), so the
+// card shows immediately and this fills in later; one request per place per page visit.
+const yelpCache = new globalThis.Map();
+function fetchYelp(workerUrl, place) {
+  const loc = place.location;
+  const lat = typeof loc?.lat === 'function' ? loc.lat() : loc?.lat;
+  const lng = typeof loc?.lng === 'function' ? loc.lng() : loc?.lng;
+  if (!place.displayName || !place.formattedAddress || !Number.isFinite(lat) || !Number.isFinite(lng)) return Promise.resolve(null);
+  const key = `${workerUrl}|${place.id || place.displayName}`;
+  if (!yelpCache.has(key)) {
+    const q = new URLSearchParams({ name: place.displayName, address: place.formattedAddress, lat: lat.toFixed(5), lng: lng.toFixed(5) });
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 60000);
+    yelpCache.set(key, fetch(`${workerUrl}/?${q}`, { signal: ctl.signal })
+      .then(r => (r.ok ? r.json() : null))
+      .catch(() => null)
+      .finally(() => clearTimeout(timer))
+      .then(d => {
+        if (!(d && d.found && typeof d.rating === 'number')) yelpCache.delete(key);   // retry later on a miss/error
+        return d && d.found ? d : null;
+      }));
+  }
+  return yelpCache.get(key);
 }
 
 function el(tag, className, text) {
@@ -1382,7 +1412,7 @@ function externalLink(href, text) {
  * The popup's content as DOM (built with textContent, never innerHTML). `bare` drops the card's own
  * frame and close button, for use inside Google's 3D popover, which has its own.
  */
-function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose } = {}) {
+function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl = '' } = {}) {
   const card = el('div', bare ? 'pp pp--bare' : 'pp');
   card.addEventListener('click', ev => ev.stopPropagation());
 
@@ -1454,6 +1484,21 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose } = {}) {
     row.append(stars);
     if (place.userRatingCount) row.append(el('span', 'pp-count', `(${Number(place.userRatingCount).toLocaleString()})`));
     body.append(row);
+  }
+
+  if (yelpUrl) {
+    const row = el('div', 'pp-yelp', 'Yelp: loading…');
+    row.classList.add('pp-yelp--loading');
+    body.append(row);
+    fetchYelp(yelpUrl, place).then(d => {
+      if (!d) { row.remove(); return; }
+      row.classList.remove('pp-yelp--loading');
+      row.replaceChildren();
+      const target = d.url && safeUrl(d.url) && /(^|\.)yelp\.com$/i.test(new URL(d.url).hostname) ? d.url : null;
+      row.append('Yelp ', el('strong', null, d.rating.toFixed(1)), el('span', 'pp-yelp-star', ' ★'));
+      if (d.reviewCount) row.append(el('span', 'pp-count', ` (${Number(d.reviewCount).toLocaleString()})`));
+      if (target) { row.append(' · '); row.append(externalLink(target, 'View on Yelp')); }
+    });
   }
 
   const kind = [place.primaryTypeDisplayName, PRICE_LABEL[place.priceLevel]].filter(Boolean).join(' · ');
@@ -1551,7 +1596,7 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
       if (popup) popup.map = null;
       onPlaceOpen?.();
       const wrap = el('div', 'pp-wrap');
-      wrap.append(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, onClose: closePlacePopup }));
+      wrap.append(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, onClose: closePlacePopup, yelpUrl: popupCfg.yelpUrl }));
       popup = new AdvancedMarkerElement({
         map, position: place.location, content: wrap, zIndex: 1000, title: place.displayName || ''
       });
@@ -1704,7 +1749,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
         globe.append(popover);
       }
       onPlaceOpen?.();
-      popover.replaceChildren(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, bare: true }));
+      popover.replaceChildren(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, bare: true, yelpUrl: popupCfg.yelpUrl }));
       popover.positionAnchor = { lat: place.location.lat(), lng: place.location.lng(), altitude: 0 };
       popover.open = true;
     } catch (err) {
