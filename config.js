@@ -65,6 +65,13 @@ window.ATLAS_CONFIG = {
       fillColor: '#fff471',   // default: warm yellow on dark maps, amber on light ones
       // To change when they fade, override any of these (defaults shown):
       // fadeStartZoom: 6.3, fadeEndZoom: 8.8, fadeStartRange: 1000000, fadeEndRange: 300000
+    },
+
+    // Popup shown when a Google place (restaurant, museum...) is clicked on the map or globe.
+    // Uses Places API (New); each opened place is billed by the fields it fetches (cached per session).
+    placePopup: {
+      enabled: true,
+      maxPhotos: 3        // 0-8; photos are billed separately, so 0 saves cost
     }
   }
 };
