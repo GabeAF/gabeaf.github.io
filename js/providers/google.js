@@ -4,6 +4,7 @@ import { centerOf, safeUrl } from '../util.js';
 
 let googlePromise = null;
 let reportError = () => {};
+let searchWantsCard = false;     // set by create(): when the place card is on, a search pick fetches the card's fields in the same request
 
 
 // Shared session cache for fetched & parsed GeoJSON objects by URL
@@ -1289,8 +1290,10 @@ function overlayConfig(config, style) {
 
 /**
  * Puts Google's search box into `host`. Picking a suggestion calls onPick with
- * { name, address, lat, lng, viewport } (viewport is {south, west, north, east} or null).
+ * { id, name, address, lat, lng, viewport } (viewport is {south, west, north, east} or null).
  * Needs "Places API (New)" enabled for the API key's project.
+ * With the place card switched on, the pick asks for the card's fields too (one request instead of two) and keeps the answer,
+ * so the card can open on arrival without fetching the place again.
  */
 export async function createSearch(host, { onPick }) {
   const maps = window.google?.maps;
@@ -1300,9 +1303,14 @@ export async function createSearch(host, { onPick }) {
   el.addEventListener('gmp-select', async event => {
     try {
       const place = event.placePrediction.toPlace();
-      await place.fetchFields({ fields: ['displayName', 'formattedAddress', 'location', 'viewport'] });
+      const fields = searchWantsCard
+        ? [...new Set([...PLACE_FIELDS, 'viewport'])]
+        : ['displayName', 'formattedAddress', 'location', 'viewport'];
+      await place.fetchFields({ fields });
       if (!place.location) return;
+      if (searchWantsCard && place.id) getPlace(place.id, async () => place);
       onPick({
+        id: place.id || '',
         name: place.displayName || '',
         address: place.formattedAddress || '',
         lat: place.location.lat(),
@@ -1358,11 +1366,48 @@ function getPlace(id, fetchIt) {
   return promise;
 }
 
-// How much to enlarge the card (1.125 = 12.5 % bigger than the base design), reduced when the map area is too small to hold it.
+// How much to enlarge the card (1.125 = 12.5 % bigger than the base design), reduced when the map area is too small to hold it,
+// and then made POPUP_MOBILE_FACTOR (25 % smaller) on phone-sized screens (the same 700 px breakpoint as the page layout).
 const POPUP_SCALE = 1.125, POPUP_W = 360, POPUP_H = 450;
+const POPUP_MOBILE_FACTOR = 0.75;
+// Where the card ends up when a place opens: 1 = the card is centred in the view (so the place sits about half a card height
+// below the middle); 0 = the place is centred and the card hangs above it. Anything between moves part of the way.
+const POPUP_CENTERING = 1;
+function isPhoneSized(container) {
+  try { if (window.matchMedia) return window.matchMedia('(max-width: 700px)').matches; } catch { /* use the width below */ }
+  return (container.clientWidth || 1000) <= 700;
+}
 function popupScale(container) {
   const w = container.clientWidth || 1000, h = container.clientHeight || 700;
-  return Math.max(0.5, Math.min(POPUP_SCALE, (w - 24) / POPUP_W, (h - 56) / POPUP_H));
+  const fitted = Math.min(POPUP_SCALE, (w - 24) / POPUP_W, (h - 56) / POPUP_H);
+  return Math.max(0.4, fitted * (isPhoneSized(container) ? POPUP_MOBILE_FACTOR : 1));
+}
+
+/** How far (px) below the middle of the view a place should sit so that its card (blockPx tall, hanging above it) is centred. */
+function cardOffsetPx(blockPx, viewHeight) {
+  return Math.max(0, Math.min(POPUP_CENTERING * blockPx / 2, viewHeight / 2 - 40));   // never so low that the place leaves the view
+}
+
+/** Height on screen (px) of the flat-map card plus its tail: measured once it is on the page, otherwise estimated. */
+function cardBlockPx(wrap, scale) {
+  const h = wrap.offsetHeight;
+  return (h > 100 ? h + 28 : POPUP_H) * scale;
+}
+
+// Globe: turns "this many pixels below the middle" into metres on the ground. The camera's field of view is assumed (unverified).
+const GLOBE_FOV_DEG = 35;
+function destinationPoint(lat, lng, bearingDeg, meters) {
+  const R = 6371000, d = meters / R, br = bearingDeg * Math.PI / 180, p1 = lat * Math.PI / 180, l1 = lng * Math.PI / 180;
+  const p2 = Math.asin(Math.sin(p1) * Math.cos(d) + Math.cos(p1) * Math.sin(d) * Math.cos(br));
+  const l2 = l1 + Math.atan2(Math.sin(br) * Math.sin(d) * Math.cos(p1), Math.cos(d) - Math.sin(p1) * Math.sin(p2));
+  return { lat: p2 * 180 / Math.PI, lng: ((l2 * 180 / Math.PI + 540) % 360) - 180 };
+}
+/** Where the globe camera should look so the place sits below the middle of the view (screen-up is the camera's heading). */
+function globeCenterForCard(lat, lng, { range, tilt = 0, heading = 0 }, container) {
+  const h = container.clientHeight || 700;
+  const px = cardOffsetPx(popupScale(container) * POPUP_H, h);
+  const metersPerPx = 2 * range * Math.tan(GLOBE_FOV_DEG * Math.PI / 360) / h;
+  return destinationPoint(lat, lng, heading, px * metersPerPx / Math.max(0.5, Math.cos(tilt * Math.PI / 180)));
 }
 
 function placePopupSettings(config) {
@@ -1614,6 +1659,7 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl =
 
 export async function create(container, opts) {
   reportError = opts.onError;
+  searchWantsCard = placePopupSettings(opts.config).enabled;
   const maps = await loadGoogle(opts.config.google.apiKey);
   return opts.view === 'globe' ? createGlobe(container, maps, opts) : createFlat(container, maps, opts);
 }
@@ -1670,16 +1716,14 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
     if (popup) { popup.map = null; popup = null; }
   }
 
-  // Moves the map so the place sits a little below the middle, leaving room for the popup above it.
-  function panToPlace(location) {
+  // Moves the map so the card (which hangs above the place) is centred in the view: the place ends up below the middle.
+  function panToPlace(location, blockPx) {
     const projection = map.getProjection?.();
     const height = container.clientHeight || 700;
     if (!projection) { map.panTo(location); return; }
     const zoom = map.getZoom() ?? 12;
     const world = projection.fromLatLngToPoint(location);
-    // The card is ~450 px tall incl. tail and grows upward from the place: lower the place just enough to fit it.
-    const offset = Math.max(0, Math.min(height / 2 - 60, popupScale(container) * POPUP_H + 28 - height / 2));
-    const shift = offset / 2 ** zoom;
+    const shift = cardOffsetPx(blockPx, height) / 2 ** zoom;
     map.panTo(projection.fromPointToLatLng(new maps.Point(world.x, world.y - shift)));
   }
 
@@ -1696,12 +1740,14 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
       if (popup) popup.map = null;
       onPlaceOpen?.();
       const wrap = el('div', 'pp-wrap');
-      wrap.style.setProperty('--pp-scale', String(popupScale(container)));
+      const scale = popupScale(container);
+      wrap.style.setProperty('--pp-scale', String(scale));
       wrap.append(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, onClose: closePlacePopup, yelpUrl: popupCfg.yelpUrl }));
       popup = new AdvancedMarkerElement({
         map, position: place.location, content: wrap, zIndex: 1000, title: place.displayName || ''
       });
-      panToPlace(place.location);
+      // One frame later the card is on the page, so its real height can be measured for the centring.
+      requestAnimationFrame(() => { if (seq === popupSeq) panToPlace(place.location, cardBlockPx(wrap, scale)); });
     } catch (err) {
       console.warn('Could not load place details (is Places API (New) enabled?):', err);
     }
@@ -1740,6 +1786,7 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
       }
     },
     flyTo(place) {
+      closePlacePopup();
       clearSearchPin();
       const pin = new PinElement({ background: '#ffffff', borderColor: '#1a73e8', glyphColor: '#1a73e8' });
       searchPin = new AdvancedMarkerElement({
@@ -1751,11 +1798,17 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
       if (place.viewport) map.fitBounds(tightenViewport(place.viewport), 0);
       else { map.panTo({ lat: place.lat, lng: place.lng }); map.setZoom(Math.max(map.getZoom() ?? 2, SEARCH_POINT_ZOOM)); }
 
-      // Once the map has settled on the place: hold the pin, fade it, remove it.
+      // Once the map has settled on the place: open its card (the card's tail then marks the place, so the pin goes),
+      // or, without a card, hold the pin, fade it, remove it.
       let started = false;
       const arrived = () => {
         if (started) return;
         started = true;
+        if (place.id && popupCfg.enabled && canInspectPlaces()) {
+          clearSearchPin();
+          openPlacePopup(place.id);       // pans so the card is centred, the same as clicking the place
+          return;
+        }
         pinTimers.push(setTimeout(() => {
           const el = pin.element ?? pin;
           el.style.transition = `opacity ${PIN_FADE_MS}ms ease`;
@@ -1835,12 +1888,23 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
     if (popover) popover.open = false;
   }
 
-  async function openPlacePopup(e) {
+  // Slides the camera so the place sits below the middle of the view and its card is centred (same heading, tilt and distance).
+  function panGlobeToCard(lat, lng) {
+    const range = globe.range, tilt = globe.tilt || 0, heading = globe.heading || 0;
+    if (!Number.isFinite(range)) return;
+    const c = globeCenterForCard(lat, lng, { range, tilt, heading }, container);
+    globe.flyCameraTo({ endCamera: { center: { lat: c.lat, lng: c.lng, altitude: 0 }, range, tilt, heading }, durationMillis: 800 });
+  }
+
+  // `e` is a click event from Google, or { placeId } for a search result (its details are already cached then).
+  async function openPlacePopup(e, { pan = true } = {}) {
     const seq = ++popupSeq;
     const id = e.placeId;
     try {
       const place = await getPlace(id, async () => {
-        const p = await e.fetchPlace();
+        let p;
+        if (e.fetchPlace) p = await e.fetchPlace();
+        else { const { Place } = await maps.importLibrary('places'); p = new Place({ id }); }
         await p.fetchFields({ fields: PLACE_FIELDS });
         return p;
       });
@@ -1855,6 +1919,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
       popover.replaceChildren(card);
       popover.positionAnchor = { lat: place.location.lat(), lng: place.location.lng(), altitude: 0 };
       popover.open = true;
+      if (pan) panGlobeToCard(place.location.lat(), place.location.lng());
     } catch (err) {
       console.warn('Could not load place details (is Places API (New) enabled?):', err);
     }
@@ -1894,18 +1959,23 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
       });
     },
     flyTo(place) {
+      closePlacePopup();
       clearSearchPin();
       searchPin = new Marker3DInteractiveElement({ position: { lat: place.lat, lng: place.lng }, title: place.name || place.address });
       searchPin.append(searchPinGraphic(1));
       globe.append(searchPin);
       const range = rangeForViewport(place.viewport);
+      // With a card to show, the camera looks a little beyond the place so that the place sits below the middle.
+      const showCard = Boolean(place.id) && popupCfg.enabled && Boolean(PopoverElement) && canInspectPlaces();
+      const look = showCard ? globeCenterForCard(place.lat, place.lng, { range, tilt: 0, heading: 0 }, container) : place;
       globe.flyCameraTo({
         // Always ends looking straight down (tilt 0) and north-up.
-        endCamera: { center: { lat: place.lat, lng: place.lng, altitude: 0 }, range, tilt: 0, heading: 0 },
+        endCamera: { center: { lat: look.lat, lng: look.lng, altitude: 0 }, range, tilt: 0, heading: 0 },
         durationMillis: 2500
       });
 
-      // Once the camera has arrived: hold the pin, fade it in a few steps, remove it.
+      // Once the camera has arrived: open the place's card (its tail then marks the place, so the pin goes), or, without a card,
+      // hold the pin, fade it in a few steps, remove it.
       // (A 3D marker can't be faded with CSS, so the pin is redrawn a little more transparent each step.)
       const pin = searchPin;
       let started = false;
@@ -1913,6 +1983,11 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
         globe.removeEventListener('gmp-animationend', arrived);
         if (started || pin !== searchPin) return;
         started = true;
+        if (showCard) {
+          clearSearchPin();
+          openPlacePopup({ placeId: place.id }, { pan: false });     // the camera is already positioned
+          return;
+        }
         const steps = PIN_FADE_STEPS;
         for (let i = 1; i <= steps; i++) {
           pinTimers.push(setTimeout(() => {
