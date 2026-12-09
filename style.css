@@ -379,7 +379,7 @@ body.paper .stage::before {
 /* title, type, address */
 .pp-body { padding: 14px 16px 14px; }
 .pp-titlerow { display: flex; align-items: flex-start; gap: 10px; }
-.pp-name { flex: 1; min-width: 0; margin: 0; font-size: 1.3rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
+.pp-name { font-family: inherit; flex: 1; min-width: 0; margin: 0; font-size: 1.3rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
 .pp-slot--fav { flex: 0 0 38px; height: 38px; }                 /* reserved: favourite star */
 .pp-kind { margin-top: 2px; color: var(--pp-muted); font-size: 0.98rem; }
 .pp-price { font-weight: 600; }
@@ -388,19 +388,21 @@ body.paper .stage::before {
 
 /* ratings */
 .pp-ratings { display: flex; align-items: stretch; }
-.pp-rlist { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-.pp .pp-rrow { display: flex; align-items: center; gap: 8px; min-height: 38px; color: inherit; text-decoration: none; }
+.pp-rlist { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 14px; padding-bottom: 8px; }
+.pp .pp-rrow { display: flex; align-items: center; gap: 10px; min-height: 38px; color: inherit; text-decoration: none; }
 .pp a.pp-rrow[href]:hover .pp-score { text-decoration: underline; }
 .pp-rrow--loading { opacity: 0.55; }
-.pp-badge { position: relative; flex: 0 0 34px; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; font-size: 1.05rem; font-weight: 700; }
-.pp-rrow--google .pp-badge { background: #fff; color: var(--pp-google); box-shadow: inset 0 0 0 2px #dadce0; }
-.pp-rrow--yelp .pp-badge { background: var(--pp-yelp); color: #fff; }
+.pp-badge { position: relative; flex: 0 0 38px; width: 38px; height: 38px; display: grid; place-items: center; }
+.pp-badge img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.pp-badge--letter { border-radius: 50%; font-size: 1.05rem; font-weight: 700; color: #fff; background: var(--pp-google); }
+.pp-rrow--yelp .pp-badge--letter { background: var(--pp-yelp); }
+/* review-count bubble, centred under the logo */
 .pp-badge-n {
-  position: absolute; right: -11px; bottom: -6px;
-  min-width: 16px; height: 15px; padding: 0 4px;
+  position: absolute; left: 50%; bottom: -9px; transform: translateX(-50%);
+  min-width: 18px; height: 16px; padding: 0 5px;
   border-radius: 8px; background: #2b3a4a; color: #fff;
   box-shadow: 0 0 0 1.5px #fff;
-  font-size: 0.55rem; font-weight: 600; line-height: 15px; text-align: center;
+  font-size: 0.58rem; font-weight: 600; line-height: 16px; text-align: center; white-space: nowrap;
 }
 .pp-score { min-width: 2ch; font-size: 1.5rem; font-weight: 700; }
 .pp-stars { position: relative; flex: 0 0 auto; width: 92px; height: 18px; }
