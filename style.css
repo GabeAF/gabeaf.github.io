@@ -319,29 +319,28 @@ body.paper .stage::before {
 
 /* ---------- Place popup (click a Google place) ---------- */
 /* On the flat map the card sits in a marker, so it hangs above the place with a small tail. */
-.pp-wrap { position: relative; width: max-content; margin-bottom: 12px; filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.4)); }
+.pp-wrap { position: relative; width: max-content; margin-bottom: 30px; filter: drop-shadow(0 8px 22px rgba(0, 0, 0, 0.38)); }
+/* soft, concave tail pointing at the place */
 .pp-wrap::after {
   content: "";
   position: absolute;
-  left: 50%; bottom: -9px;
-  margin-left: -9px;
-  border: 9px solid transparent;
-  border-bottom: 0;
-  border-top-color: #fff;
+  left: 50%; top: calc(100% - 1px);
+  width: 58px; height: 29px; margin-left: -29px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 58 29' preserveAspectRatio='none'%3E%3Cpath d='M0 0 C19 0 24 12 29 29 C34 12 39 0 58 0 Z' fill='%23fff'/%3E%3C/svg%3E") no-repeat center / 100% 100%;
 }
 /* The popup is always light-themed, whatever the map style or system theme. */
 .pp {
   --pp-text: #1f2328; --pp-muted: #5f6368; --pp-faint: #80868b; --pp-rule: #e3e6e8;
   --pp-link: #1a73e8; --pp-google: #4285f4; --pp-yelp: #d32323;
   position: relative;
-  width: 340px;
+  width: 360px;
   max-width: calc(100vw - 40px);
   max-height: min(560px, calc(100vh - 80px));
   overflow-x: hidden; overflow-y: auto;
   background: #fff;
   color: var(--pp-text);
-  border-radius: 16px;
-  font: 0.9rem/1.35 "Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif;
+  border-radius: 30px;
+  font: 0.9rem/1.35 Futura, "Century Gothic", "Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif;
   text-align: left;
 }
 .pp a { color: var(--pp-link); }
@@ -377,9 +376,9 @@ body.paper .stage::before {
 .pp--nophoto .pp-close { top: 8px; right: 10px; left: auto; color: var(--pp-muted); text-shadow: none; }
 
 /* title, type, address */
-.pp-body { padding: 14px 16px 14px; }
+.pp-body { padding: 14px 20px 20px; }
 .pp-titlerow { display: flex; align-items: flex-start; gap: 10px; }
-.pp-name { font-family: inherit; flex: 1; min-width: 0; margin: 0; font-size: 1.3rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
+.pp-name { font-family: inherit; flex: 1; min-width: 0; margin: 0; font-size: 1.25rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
 .pp-slot--fav { flex: 0 0 38px; height: 38px; }                 /* reserved: favourite star */
 .pp-kind { margin-top: 2px; color: var(--pp-muted); font-size: 0.98rem; }
 .pp-price { font-weight: 600; }
