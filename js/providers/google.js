@@ -1353,7 +1353,7 @@ function tightenViewport(vp) {
 
 // Only what the card shows is requested, because Google bills Place Details by the fields asked for.
 const PLACE_FIELDS = ['displayName', 'formattedAddress', 'location', 'rating', 'userRatingCount', 'photos',
-  'googleMapsURI', 'websiteURI', 'priceLevel', 'primaryTypeDisplayName'];
+  'googleMapsURI', 'websiteURI', 'priceLevel', 'primaryTypeDisplayName', 'primaryType', 'types'];
 const PRICE_LABEL = { INEXPENSIVE: '$', MODERATE: '$$', EXPENSIVE: '$$$', VERY_EXPENSIVE: '$$$$' };
 
 // A place clicked twice is not fetched (or billed) twice.
@@ -1414,30 +1414,32 @@ function placePopupSettings(config) {
   const pc = config.google?.placePopup || {};
   const yelp = typeof pc.yelpWorkerUrl === 'string' ? pc.yelpWorkerUrl.trim().replace(/\/+$/, '') : '';
   if (yelp && !/^https:\/\//i.test(yelp)) console.warn('placePopup.yelpWorkerUrl must start with https:// - Yelp is switched off.');
+  const ta = typeof pc.tripadvisorWorkerUrl === 'string' ? pc.tripadvisorWorkerUrl.trim().replace(/\/+$/, '') : '';
+  if (ta && !/^https:\/\//i.test(ta)) console.warn('placePopup.tripadvisorWorkerUrl must start with https:// - TripAdvisor is switched off.');
   return {
     enabled: pc.enabled !== false,
     maxPhotos: Math.max(0, Math.min(8, Math.round(pc.maxPhotos ?? 3))),
     yelpUrl: /^https:\/\//i.test(yelp) ? yelp : '',
-    // TripAdvisor is looked up by the same Worker (path /tripadvisor); switch it on with placePopup.tripadvisor: true.
-    tripadvisorUrl: pc.tripadvisor === true && /^https:\/\//i.test(yelp) ? yelp + '/tripadvisor' : ''
+    // TripAdvisor has its own Worker (worker/tripadvisor-worker.js); leave placePopup.tripadvisorWorkerUrl empty to switch it off.
+    tripadvisorUrl: /^https:\/\//i.test(ta) ? ta : ''
   };
 }
 
-// Yelp / TripAdvisor score via the user's Cloudflare Worker. Slow the first time (the Worker runs a scraper), so the
+// Yelp / TripAdvisor score via the user's Cloudflare Workers. Slow the first time (the Worker runs scrapers), so the
 // card shows immediately and this fills in later; one request per place per page visit.
 const YELP_TIMEOUT_MS = 30000;   // after this a Yelp / TripAdvisor row shows "n/a" (the Worker keeps going and caches its answer for next time)
-const yelpCache = new globalThis.Map();   // (also used for TripAdvisor: the key includes the Worker URL, which differs by path)
-function fetchScore(workerUrl, place) {
+const yelpCache = new globalThis.Map();   // (also used for TripAdvisor: the key includes the Worker URL)
+function fetchScore(workerUrl, place, extra = {}) {
   const loc = place.location;
   const lat = typeof loc?.lat === 'function' ? loc.lat() : loc?.lat;
   const lng = typeof loc?.lng === 'function' ? loc.lng() : loc?.lng;
   if (!place.displayName || !place.formattedAddress || !Number.isFinite(lat) || !Number.isFinite(lng)) return Promise.resolve(null);
   const key = `${workerUrl}|${place.id || place.displayName}`;
   if (!yelpCache.has(key)) {
-    const q = new URLSearchParams({ name: place.displayName, address: place.formattedAddress, lat: lat.toFixed(5), lng: lng.toFixed(5) });
+    const q = new URLSearchParams({ name: place.displayName, address: place.formattedAddress, lat: lat.toFixed(5), lng: lng.toFixed(5), ...extra });
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), YELP_TIMEOUT_MS);
-    yelpCache.set(key, fetch(`${workerUrl}${workerUrl.endsWith('/tripadvisor') ? '' : '/'}?${q}`, { signal: ctl.signal })
+    yelpCache.set(key, fetch(`${workerUrl}/?${q}`, { signal: ctl.signal })
       .then(r => (r.ok ? r.json() : null))
       .catch(() => null)
       .finally(() => clearTimeout(timer))
@@ -1447,6 +1449,16 @@ function fetchScore(workerUrl, place) {
       }));
   }
   return yelpCache.get(key);
+}
+
+// The TripAdvisor ID finder only knows restaurants and hotels, so other kinds of place get no TripAdvisor row.
+const TA_RESTAURANT = /(^|_)(restaurant|cafe|coffee_shop|bakery|bar|pub|meal_takeaway|meal_delivery|food|diner|brunch|steak_house|pizza|sushi|ramen|ice_cream_shop|dessert|tea_house|wine_bar|fast_food|sandwich_shop|seafood|barbecue|breakfast|bistro|buffet|deli|donut|bagel|juice|brewery|gastropub)(_|$)/;
+const TA_HOTEL = /(^|_)(hotel|lodging|motel|resort|inn|hostel|bed_and_breakfast|guest_house|cottage|extended_stay|campground|rv_park)(_|$)/;
+function tripadvisorKind(place) {
+  const types = [place.primaryType, ...(Array.isArray(place.types) ? place.types : [])].filter(Boolean);
+  if (types.some(t => TA_HOTEL.test(t))) return 'hotel';
+  if (types.some(t => TA_RESTAURANT.test(t))) return 'restaurant';
+  return '';
 }
 
 function el(tag, className, text) {
@@ -1639,10 +1651,10 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl =
     list.append(g);
   }
   // Yelp and TripAdvisor rows: logo + empty bubble + "Loading...", then the score, or "n/a" (miss, error or timeout).
-  const addScoreRow = (kind, label, workerUrl, host) => {
+  const addScoreRow = (kind, label, workerUrl, host, extra) => {
     const row = ratingRow(kind, label);
     list.append(row);
-    fetchScore(workerUrl, place).then(d => {
+    fetchScore(workerUrl, place, extra).then(d => {
       if (!d) { row.unavailable(); return; }
       let target = '';
       try { target = d.url && safeUrl(d.url) && host.test(new URL(d.url).hostname) ? d.url : ''; } catch { /* keep no link */ }
@@ -1650,8 +1662,9 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl =
     });
   };
   if (yelpUrl) addScoreRow('yelp', 'Yelp rating', yelpUrl, /(^|\.)yelp\.com$/i);
-  if (tripadvisorUrl) addScoreRow('tripadvisor', 'TripAdvisor rating', tripadvisorUrl, /(^|\.)tripadvisor\.[a-z.]+$/i);
-  else list.append(el('div', 'pp-slot pp-slot--tripadvisor'));     // slot kept empty while TripAdvisor is off
+  const taKind = tripadvisorUrl ? tripadvisorKind(place) : '';
+  if (taKind) addScoreRow('tripadvisor', 'TripAdvisor rating', tripadvisorUrl, /(^|\.)tripadvisor\.[a-z.]+$/i, { type: taKind });
+  else list.append(el('div', 'pp-slot pp-slot--tripadvisor'));     // slot kept empty while TripAdvisor is off / not applicable
   ratings.append(list, el('div', 'pp-slot pp-gatlas'));            // slot: GATLAS score
   body.append(ratings);
 
