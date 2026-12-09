@@ -71,7 +71,8 @@ window.ATLAS_CONFIG = {
     // Uses Places API (New); each opened place is billed by the fields it fetches (cached per session).
     placePopup: {
       enabled: true,
-      maxPhotos: 3        // most photos browsable per place (0-8). Only the first loads at first; the rest load when an arrow is clicked.
+      maxPhotos: 3,  // most photos browsable per place (0-8). Only the first loads at first; the rest load when an arrow is clicked.
+      yelpWorkerUrl: 'https://gatlas-yelp.gabeaf.workers.dev'
     }
   }
 };
