@@ -333,7 +333,7 @@ body.paper .stage::before {
 /* The popup is always light-themed, whatever the map style or system theme. */
 .pp {
   --pp-text: #1f2328; --pp-muted: #5f6368; --pp-faint: #80868b; --pp-rule: #e3e6e8;
-  --pp-link: #1a73e8; --pp-google: #4285f4; --pp-yelp: #d32323;
+  --pp-link: #1a73e8; --pp-google: #4285f4; --pp-yelp: #d32323; --pp-tripadvisor: #34e0a1;
   --pp-radius: 30px;
   position: relative;
   isolation: isolate;                 /* keeps the rounded clipping reliable on phones */
@@ -403,6 +403,7 @@ body.paper .stage::before {
 .pp-badge img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .pp-badge--letter { border-radius: 50%; font-size: 1.05rem; font-weight: 700; color: #fff; background: var(--pp-google); }
 .pp-rrow--yelp .pp-badge--letter { background: var(--pp-yelp); }
+.pp-rrow--tripadvisor .pp-badge--letter { background: var(--pp-tripadvisor); color: #1f2328; }
 /* review-count bubble, centred under the logo */
 .pp-badge-n {
   position: absolute; left: calc(50% + 11px); bottom: -4px; transform: translateX(-50%);
@@ -417,6 +418,7 @@ body.paper .stage::before {
 .pp-stars { position: relative; flex: 0 0 auto; width: 92px; height: 18px; }
 .pp-rrow--google .pp-stars { color: var(--pp-google); }
 .pp-rrow--yelp .pp-stars { color: var(--pp-yelp); }
+.pp-rrow--tripadvisor .pp-stars { color: var(--pp-tripadvisor); }
 .pp-stars svg { position: absolute; left: 0; top: 0; }
 .pp-stars-fill { position: absolute; left: 0; top: 0; bottom: 0; overflow: hidden; }
 .pp-stars-outline polygon { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
