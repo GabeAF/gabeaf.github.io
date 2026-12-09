@@ -1417,15 +1417,17 @@ function placePopupSettings(config) {
   return {
     enabled: pc.enabled !== false,
     maxPhotos: Math.max(0, Math.min(8, Math.round(pc.maxPhotos ?? 3))),
-    yelpUrl: /^https:\/\//i.test(yelp) ? yelp : ''
+    yelpUrl: /^https:\/\//i.test(yelp) ? yelp : '',
+    // TripAdvisor is looked up by the same Worker (path /tripadvisor); switch it on with placePopup.tripadvisor: true.
+    tripadvisorUrl: pc.tripadvisor === true && /^https:\/\//i.test(yelp) ? yelp + '/tripadvisor' : ''
   };
 }
 
-// Yelp score via the user's Cloudflare Worker. Slow the first time (the Worker runs a scraper), so the
+// Yelp / TripAdvisor score via the user's Cloudflare Worker. Slow the first time (the Worker runs a scraper), so the
 // card shows immediately and this fills in later; one request per place per page visit.
-const YELP_TIMEOUT_MS = 30000;   // after this the Yelp row shows "n/a" (the Worker keeps going and caches its answer for next time)
-const yelpCache = new globalThis.Map();
-function fetchYelp(workerUrl, place) {
+const YELP_TIMEOUT_MS = 30000;   // after this a Yelp / TripAdvisor row shows "n/a" (the Worker keeps going and caches its answer for next time)
+const yelpCache = new globalThis.Map();   // (also used for TripAdvisor: the key includes the Worker URL, which differs by path)
+function fetchScore(workerUrl, place) {
   const loc = place.location;
   const lat = typeof loc?.lat === 'function' ? loc.lat() : loc?.lat;
   const lng = typeof loc?.lng === 'function' ? loc.lng() : loc?.lng;
@@ -1435,7 +1437,7 @@ function fetchYelp(workerUrl, place) {
     const q = new URLSearchParams({ name: place.displayName, address: place.formattedAddress, lat: lat.toFixed(5), lng: lng.toFixed(5) });
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), YELP_TIMEOUT_MS);
-    yelpCache.set(key, fetch(`${workerUrl}/?${q}`, { signal: ctl.signal })
+    yelpCache.set(key, fetch(`${workerUrl}${workerUrl.endsWith('/tripadvisor') ? '' : '/'}?${q}`, { signal: ctl.signal })
       .then(r => (r.ok ? r.json() : null))
       .catch(() => null)
       .finally(() => clearTimeout(timer))
@@ -1507,8 +1509,10 @@ function starsEl(score) {
 // Provider logos live in the repo's img/ folder (resolved from this file, so it works from any page URL).
 const LOGO_URL = {
   google: new URL('../../img/google_icon.svg', import.meta.url).href,
-  yelp: new URL('../../img/yelp_icon.svg', import.meta.url).href
+  yelp: new URL('../../img/yelp_icon.svg', import.meta.url).href,
+  tripadvisor: new URL('../../img/tripadvisor_icon.svg', import.meta.url).href
 };
+const LOGO_LETTER = { google: 'G', yelp: 'Y', tripadvisor: 'T' };
 
 // One line of the ratings column: [logo with review-count bubble] then "Loading..." / "n/a" / score + stars.
 // A link once given an href.
@@ -1519,7 +1523,7 @@ function ratingRow(kind, label) {
   const logo = el('img');
   logo.src = LOGO_URL[kind];
   logo.alt = '';
-  logo.addEventListener('error', () => { logo.remove(); badge.classList.add('pp-badge--letter'); badge.prepend(kind === 'google' ? 'G' : 'Y'); });
+  logo.addEventListener('error', () => { logo.remove(); badge.classList.add('pp-badge--letter'); badge.prepend(LOGO_LETTER[kind] || '?'); });
   const bubble = el('span', 'pp-badge-n pp-badge-n--empty');   // empty until the count is known
   badge.append(logo, bubble);
   const status = el('span', 'pp-status', 'Loading...');
@@ -1544,7 +1548,7 @@ function ratingRow(kind, label) {
  * The bracketed [slots] are intentionally empty for now; they only reserve the space.
  * Built with DOM calls and textContent only, so place data can never inject HTML.
  */
-function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl = '' } = {}) {
+function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl = '', tripadvisorUrl = '' } = {}) {
   const card = el('div', bare ? 'pp pp--bare' : 'pp');
   card.addEventListener('click', ev => ev.stopPropagation());
 
@@ -1634,16 +1638,20 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl =
     g.fill(place.rating, place.userRatingCount, place.googleMapsURI && safeUrl(place.googleMapsURI) ? place.googleMapsURI : '');
     list.append(g);
   }
-  if (yelpUrl) {
-    const y = ratingRow('yelp', 'Yelp rating');
-    list.append(y);
-    fetchYelp(yelpUrl, place).then(d => {
-      if (!d) { y.unavailable(); return; }
-      const target = d.url && safeUrl(d.url) && /(^|\.)yelp\.com$/i.test(new URL(d.url).hostname) ? d.url : '';
-      y.fill(d.rating, d.reviewCount, target);
+  // Yelp and TripAdvisor rows: logo + empty bubble + "Loading...", then the score, or "n/a" (miss, error or timeout).
+  const addScoreRow = (kind, label, workerUrl, host) => {
+    const row = ratingRow(kind, label);
+    list.append(row);
+    fetchScore(workerUrl, place).then(d => {
+      if (!d) { row.unavailable(); return; }
+      let target = '';
+      try { target = d.url && safeUrl(d.url) && host.test(new URL(d.url).hostname) ? d.url : ''; } catch { /* keep no link */ }
+      row.fill(d.rating, d.reviewCount, target);
     });
-  }
-  list.append(el('div', 'pp-slot pp-slot--tripadvisor'));          // slot: TripAdvisor rating
+  };
+  if (yelpUrl) addScoreRow('yelp', 'Yelp rating', yelpUrl, /(^|\.)yelp\.com$/i);
+  if (tripadvisorUrl) addScoreRow('tripadvisor', 'TripAdvisor rating', tripadvisorUrl, /(^|\.)tripadvisor\.[a-z.]+$/i);
+  else list.append(el('div', 'pp-slot pp-slot--tripadvisor'));     // slot kept empty while TripAdvisor is off
   ratings.append(list, el('div', 'pp-slot pp-gatlas'));            // slot: GATLAS score
   body.append(ratings);
 
@@ -1742,7 +1750,7 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
       const wrap = el('div', 'pp-wrap');
       const scale = popupScale(container);
       wrap.style.setProperty('--pp-scale', String(scale));
-      wrap.append(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, onClose: closePlacePopup, yelpUrl: popupCfg.yelpUrl }));
+      wrap.append(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, onClose: closePlacePopup, yelpUrl: popupCfg.yelpUrl, tripadvisorUrl: popupCfg.tripadvisorUrl }));
       popup = new AdvancedMarkerElement({
         map, position: place.location, content: wrap, zIndex: 1000, title: place.displayName || ''
       });
@@ -1914,7 +1922,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
         globe.append(popover);
       }
       onPlaceOpen?.();
-      const card = buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, bare: true, yelpUrl: popupCfg.yelpUrl });
+      const card = buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, bare: true, yelpUrl: popupCfg.yelpUrl, tripadvisorUrl: popupCfg.tripadvisorUrl });
       card.style.zoom = String(popupScale(container));          // grows the layout, so Google's bubble resizes with it
       popover.replaceChildren(card);
       popover.positionAnchor = { lat: place.location.lat(), lng: place.location.lng(), altitude: 0 };
