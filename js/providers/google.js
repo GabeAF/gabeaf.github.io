@@ -1358,8 +1358,8 @@ function getPlace(id, fetchIt) {
   return promise;
 }
 
-// How much to enlarge the card (1.5 = 50 % bigger), reduced when the map area is too small to hold it.
-const POPUP_SCALE = 1.5, POPUP_W = 360, POPUP_H = 450;
+// How much to enlarge the card (1.125 = 12.5 % bigger than the base design), reduced when the map area is too small to hold it.
+const POPUP_SCALE = 1.125, POPUP_W = 360, POPUP_H = 450;
 function popupScale(container) {
   const w = container.clientWidth || 1000, h = container.clientHeight || 700;
   return Math.max(0.5, Math.min(POPUP_SCALE, (w - 24) / POPUP_W, (h - 56) / POPUP_H));
@@ -1368,6 +1368,7 @@ function popupScale(container) {
 function placePopupSettings(config) {
   const pc = config.google?.placePopup || {};
   const yelp = typeof pc.yelpWorkerUrl === 'string' ? pc.yelpWorkerUrl.trim().replace(/\/+$/, '') : '';
+  if (yelp && !/^https:\/\//i.test(yelp)) console.warn('placePopup.yelpWorkerUrl must start with https:// - Yelp is switched off.');
   return {
     enabled: pc.enabled !== false,
     maxPhotos: Math.max(0, Math.min(8, Math.round(pc.maxPhotos ?? 3))),
