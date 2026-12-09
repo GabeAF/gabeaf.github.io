@@ -1667,8 +1667,8 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
     if (!projection) { map.panTo(location); return; }
     const zoom = map.getZoom() ?? 12;
     const world = projection.fromLatLngToPoint(location);
-    // The card is ~430 px tall and grows upward from the place: lower the place just enough to fit it.
-    const offset = Math.max(0, Math.min(height / 2 - 60, 430 + 28 - height / 2));
+    // The card is ~450 px tall incl. tail and grows upward from the place: lower the place just enough to fit it.
+    const offset = Math.max(0, Math.min(height / 2 - 60, 450 + 28 - height / 2));
     const shift = offset / 2 ** zoom;
     map.panTo(projection.fromPointToLatLng(new maps.Point(world.x, world.y - shift)));
   }
