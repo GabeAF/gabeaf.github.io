@@ -74,7 +74,7 @@ window.ATLAS_CONFIG = {
       maxPhotos: 3,  // most photos browsable per place (0-8). Only the first loads at first; the rest load when an arrow is clicked.
       yelpWorkerUrl: 'https://gatlas-yelp.gabeaf.workers.dev',
       // TripAdvisor row (restaurants and hotels only): URL of the Worker from worker/tripadvisor-worker.js. '' = off.
-      tripadvisorWorkerUrl: ''
+      tripadvisorWorkerUrl: 'https://gatlas-tripadvisor.gabeaf.workers.dev'
     }
   }
 };
