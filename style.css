@@ -319,7 +319,7 @@ body.paper .stage::before {
 
 /* ---------- Place popup (click a Google place) ---------- */
 /* On the flat map the card sits in a marker, so it hangs above the place with a small tail. */
-.pp-wrap { position: relative; width: max-content; margin-bottom: 30px; filter: drop-shadow(0 8px 22px rgba(0, 0, 0, 0.38)); }
+.pp-wrap { position: relative; width: max-content; margin-bottom: 30px; transform: scale(var(--pp-scale, 1)); transform-origin: 50% calc(100% + 28px); filter: drop-shadow(0 8px 22px rgba(0, 0, 0, 0.38)); }
 /* soft, concave tail pointing at the place */
 .pp-wrap::after {
   content: "";
@@ -390,19 +390,20 @@ body.paper .stage::before {
 .pp-rlist { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 14px; padding-bottom: 8px; }
 .pp .pp-rrow { display: flex; align-items: center; gap: 10px; min-height: 38px; color: inherit; text-decoration: none; }
 .pp a.pp-rrow[href]:hover .pp-score { text-decoration: underline; }
-.pp-rrow--loading { opacity: 0.55; }
 .pp-badge { position: relative; flex: 0 0 38px; width: 38px; height: 38px; display: grid; place-items: center; }
 .pp-badge img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .pp-badge--letter { border-radius: 50%; font-size: 1.05rem; font-weight: 700; color: #fff; background: var(--pp-google); }
 .pp-rrow--yelp .pp-badge--letter { background: var(--pp-yelp); }
 /* review-count bubble, centred under the logo */
 .pp-badge-n {
-  position: absolute; left: 50%; bottom: -9px; transform: translateX(-50%);
+  position: absolute; left: calc(50% + 11px); bottom: -4px; transform: translateX(-50%);
   min-width: 18px; height: 16px; padding: 0 5px;
   border-radius: 8px; background: #2b3a4a; color: #fff;
   box-shadow: 0 0 0 1.5px #fff;
   font-size: 0.58rem; font-weight: 600; line-height: 16px; text-align: center; white-space: nowrap;
 }
+.pp-badge-n--empty { min-width: 30px; }
+.pp-status { font-size: 1.05rem; font-weight: 500; color: var(--pp-muted); }
 .pp-score { min-width: 2ch; font-size: 1.5rem; font-weight: 700; }
 .pp-stars { position: relative; flex: 0 0 auto; width: 92px; height: 18px; }
 .pp-rrow--google .pp-stars { color: var(--pp-google); }
