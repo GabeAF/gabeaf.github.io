@@ -1358,6 +1358,13 @@ function getPlace(id, fetchIt) {
   return promise;
 }
 
+// How much to enlarge the card (1.5 = 50 % bigger), reduced when the map area is too small to hold it.
+const POPUP_SCALE = 1.5, POPUP_W = 360, POPUP_H = 450;
+function popupScale(container) {
+  const w = container.clientWidth || 1000, h = container.clientHeight || 700;
+  return Math.max(0.5, Math.min(POPUP_SCALE, (w - 24) / POPUP_W, (h - 56) / POPUP_H));
+}
+
 function placePopupSettings(config) {
   const pc = config.google?.placePopup || {};
   const yelp = typeof pc.yelpWorkerUrl === 'string' ? pc.yelpWorkerUrl.trim().replace(/\/+$/, '') : '';
@@ -1370,6 +1377,7 @@ function placePopupSettings(config) {
 
 // Yelp score via the user's Cloudflare Worker. Slow the first time (the Worker runs a scraper), so the
 // card shows immediately and this fills in later; one request per place per page visit.
+const YELP_TIMEOUT_MS = 30000;   // after this the Yelp row shows "n/a" (the Worker keeps going and caches its answer for next time)
 const yelpCache = new globalThis.Map();
 function fetchYelp(workerUrl, place) {
   const loc = place.location;
@@ -1380,7 +1388,7 @@ function fetchYelp(workerUrl, place) {
   if (!yelpCache.has(key)) {
     const q = new URLSearchParams({ name: place.displayName, address: place.formattedAddress, lat: lat.toFixed(5), lng: lng.toFixed(5) });
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 60000);
+    const timer = setTimeout(() => ctl.abort(), YELP_TIMEOUT_MS);
     yelpCache.set(key, fetch(`${workerUrl}/?${q}`, { signal: ctl.signal })
       .then(r => (r.ok ? r.json() : null))
       .catch(() => null)
@@ -1456,7 +1464,8 @@ const LOGO_URL = {
   yelp: new URL('../../img/yelp_icon.svg', import.meta.url).href
 };
 
-// One line of the ratings column: [logo with review-count bubble] score stars. A link when given an href.
+// One line of the ratings column: [logo with review-count bubble] then "Loading..." / "n/a" / score + stars.
+// A link once given an href.
 function ratingRow(kind, label) {
   const row = el('a', `pp-rrow pp-rrow--${kind}`);
   const badge = el('span', 'pp-badge');
@@ -1465,17 +1474,19 @@ function ratingRow(kind, label) {
   logo.src = LOGO_URL[kind];
   logo.alt = '';
   logo.addEventListener('error', () => { logo.remove(); badge.classList.add('pp-badge--letter'); badge.prepend(kind === 'google' ? 'G' : 'Y'); });
-  badge.append(logo);
-  const score = el('span', 'pp-score', '…');
-  row.append(badge, score);
+  const bubble = el('span', 'pp-badge-n pp-badge-n--empty');   // empty until the count is known
+  badge.append(logo, bubble);
+  const status = el('span', 'pp-status', 'Loading...');
+  row.append(badge, status);
   row.title = label;
   row.fill = (value, count, href) => {
-    if (count) badge.append(el('span', 'pp-badge-n', compactCount(count)));
-    score.textContent = value.toFixed(1);
-    row.append(starsEl(value));
+    if (count) { bubble.textContent = compactCount(count); bubble.classList.remove('pp-badge-n--empty'); }
+    else bubble.remove();
+    status.replaceWith(el('span', 'pp-score', value.toFixed(1)), starsEl(value));
     row.setAttribute('aria-label', `${label}: ${value.toFixed(1)} out of 5${count ? `, ${Number(count).toLocaleString()} reviews` : ''}`);
     if (href) { row.href = href; row.target = '_blank'; row.rel = 'noopener noreferrer'; }
   };
+  row.unavailable = () => { status.textContent = 'n/a'; row.classList.add('pp-rrow--na'); row.setAttribute('aria-label', `${label}: not available`); };
   return row;
 }
 
@@ -1579,11 +1590,9 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl =
   }
   if (yelpUrl) {
     const y = ratingRow('yelp', 'Yelp rating');
-    y.classList.add('pp-rrow--loading');
     list.append(y);
     fetchYelp(yelpUrl, place).then(d => {
-      if (!d) { y.remove(); return; }
-      y.classList.remove('pp-rrow--loading');
+      if (!d) { y.unavailable(); return; }
       const target = d.url && safeUrl(d.url) && /(^|\.)yelp\.com$/i.test(new URL(d.url).hostname) ? d.url : '';
       y.fill(d.rating, d.reviewCount, target);
     });
@@ -1668,7 +1677,7 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
     const zoom = map.getZoom() ?? 12;
     const world = projection.fromLatLngToPoint(location);
     // The card is ~450 px tall incl. tail and grows upward from the place: lower the place just enough to fit it.
-    const offset = Math.max(0, Math.min(height / 2 - 60, 450 + 28 - height / 2));
+    const offset = Math.max(0, Math.min(height / 2 - 60, popupScale(container) * POPUP_H + 28 - height / 2));
     const shift = offset / 2 ** zoom;
     map.panTo(projection.fromPointToLatLng(new maps.Point(world.x, world.y - shift)));
   }
@@ -1686,6 +1695,7 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
       if (popup) popup.map = null;
       onPlaceOpen?.();
       const wrap = el('div', 'pp-wrap');
+      wrap.style.setProperty('--pp-scale', String(popupScale(container)));
       wrap.append(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, onClose: closePlacePopup, yelpUrl: popupCfg.yelpUrl }));
       popup = new AdvancedMarkerElement({
         map, position: place.location, content: wrap, zIndex: 1000, title: place.displayName || ''
@@ -1839,7 +1849,9 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
         globe.append(popover);
       }
       onPlaceOpen?.();
-      popover.replaceChildren(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, bare: true, yelpUrl: popupCfg.yelpUrl }));
+      const card = buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, bare: true, yelpUrl: popupCfg.yelpUrl });
+      card.style.zoom = String(popupScale(container));          // grows the layout, so Google's bubble resizes with it
+      popover.replaceChildren(card);
       popover.positionAnchor = { lat: place.location.lat(), lng: place.location.lng(), altitude: 0 };
       popover.open = true;
     } catch (err) {
