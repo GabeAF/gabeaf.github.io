@@ -1408,25 +1408,88 @@ function externalLink(href, text) {
   return a;
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const STAR_POINTS = '12,2 15.09,8.26 22,9.27 17,14.14 18.18,21.02 12,17.77 5.82,21.02 7,14.14 2,9.27 8.91,8.26';
+
+// "1,900" -> "1.9K", "871" -> "871", "12,345" -> "12K"
+function compactCount(n) {
+  n = Number(n);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n < 1000) return String(Math.round(n));
+  if (n < 10000) return (Math.round(n / 100) / 10).toFixed(1).replace(/\.0$/, '') + 'K';
+  if (n < 1e6) return Math.round(n / 1000) + 'K';
+  return (Math.round(n / 1e5) / 10).toFixed(1).replace(/\.0$/, '') + 'M';
+}
+
+function starsSvg() {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 120 24');
+  svg.setAttribute('width', '92');
+  svg.setAttribute('height', '18');
+  svg.setAttribute('aria-hidden', 'true');
+  for (let i = 0; i < 5; i++) {
+    const p = document.createElementNS(SVG_NS, 'polygon');
+    p.setAttribute('points', STAR_POINTS);
+    p.setAttribute('transform', `translate(${i * 24} 0)`);
+    svg.append(p);
+  }
+  return svg;
+}
+
+// Five outlined stars with the first `score` of them filled (partial star included).
+function starsEl(score) {
+  const wrap = el('span', 'pp-stars');
+  wrap.setAttribute('role', 'img');
+  wrap.setAttribute('aria-label', `${score.toFixed(1)} out of 5`);
+  const outline = el('span', 'pp-stars-outline');
+  outline.append(starsSvg());
+  const fill = el('span', 'pp-stars-fill');
+  fill.style.width = `${Math.max(0, Math.min(5, score)) / 5 * 100}%`;
+  fill.append(starsSvg());
+  wrap.append(outline, fill);
+  return wrap;
+}
+
+// One line of the ratings column: [badge + review count] score stars. Works as a link when given an href.
+function ratingRow(kind, label) {
+  const row = el('a', `pp-rrow pp-rrow--${kind}`);
+  const badge = el('span', 'pp-badge', kind === 'google' ? 'G' : 'Y');   // plain letter badges; swap in official logos later
+  badge.setAttribute('aria-hidden', 'true');
+  const score = el('span', 'pp-score', '…');
+  row.append(badge, score);
+  row.title = label;
+  row.fill = (value, count, href) => {
+    if (count) badge.append(el('span', 'pp-badge-n', compactCount(count)));
+    score.textContent = value.toFixed(1);
+    row.append(starsEl(value));
+    row.setAttribute('aria-label', `${label}: ${value.toFixed(1)} out of 5${count ? `, ${Number(count).toLocaleString()} reviews` : ''}`);
+    if (href) { row.href = href; row.target = '_blank'; row.rel = 'noopener noreferrer'; }
+  };
+  return row;
+}
+
 /**
- * The popup's content as DOM (built with textContent, never innerHTML). `bare` drops the card's own
- * frame and close button, for use inside Google's 3D popover, which has its own.
+ * The place card. Layout (top to bottom):
+ *   photo (close, ‹ ›, credit, dots, [actions slot]) ·
+ *   name [favourite slot] · type • price · address ·
+ *   ratings: Google, Yelp, [TripAdvisor slot] | [GATLAS score slot] · links
+ * The bracketed [slots] are intentionally empty for now; they only reserve the space.
+ * Built with DOM calls and textContent only, so place data can never inject HTML.
  */
 function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl = '' } = {}) {
   const card = el('div', bare ? 'pp pp--bare' : 'pp');
   card.addEventListener('click', ev => ev.stopPropagation());
 
-  if (!bare && onClose) {
-    const close = el('button', 'pp-close', '✕');
-    close.type = 'button';
-    close.setAttribute('aria-label', 'Close');
-    close.addEventListener('click', onClose);
-    card.append(close);
+  const closeBtn = !bare && onClose ? el('button', 'pp-close', '✕') : null;
+  if (closeBtn) {
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.addEventListener('click', onClose);
   }
 
+  // ----- photo: one at a time, each image requested (and billed) only when first shown -----
   const photos = (place.photos || []).slice(0, maxPhotos);
   if (photos.length) {
-    // One photo at a time: a photo's image is only requested (and billed) when it is first shown.
     const box = el('div', 'pp-photos');
     const fig = el('figure', 'pp-photo');
     const img = el('img');
@@ -1434,13 +1497,18 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl =
     const cap = el('figcaption');
     fig.append(img, cap);
     box.append(fig);
+    if (closeBtn) box.append(closeBtn);
+
     const urls = [];
-    let index = 0;
+    let index = 0, prev = null, next = null;
+    const dots = el('div', 'pp-dots');
+    dots.setAttribute('aria-hidden', 'true');
+    const dotEls = photos.length > 1 ? photos.map(() => dots.appendChild(el('span', 'pp-dot'))) : [];
     const show = i => {
       index = i;
       const photo = photos[i];
       if (urls[i] === undefined) {
-        try { urls[i] = photo.getURI({ maxWidth: 560, maxHeight: 360 }); } catch { urls[i] = null; }
+        try { urls[i] = photo.getURI({ maxWidth: 680, maxHeight: 344 }); } catch { urls[i] = null; }
         if (!safeUrl(urls[i])) urls[i] = null;
       }
       if (urls[i]) img.src = urls[i];
@@ -1449,11 +1517,10 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl =
       if (by?.displayName) {
         cap.append('Photo: ', by.uri && safeUrl(by.uri) ? externalLink(by.uri, by.displayName) : document.createTextNode(by.displayName));
       }
-      if (counter) counter.textContent = `${i + 1} / ${photos.length}`;
+      dotEls.forEach((d, k) => d.classList.toggle('pp-dot--on', k === i));
       if (prev) prev.hidden = i === 0;
       if (next) next.hidden = i === photos.length - 1;
     };
-    let prev = null, next = null, counter = null;
     if (photos.length > 1) {
       const arrow = (cls, label, glyph, step) => {
         const b = el('button', `pp-arrow ${cls}`, glyph);
@@ -1465,46 +1532,56 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl =
       };
       prev = arrow('pp-prev', 'Previous photo', '‹', -1);
       next = arrow('pp-next', 'Next photo', '›', 1);
-      counter = el('span', 'pp-counter');
-      box.append(counter);
+      box.append(dots);
     }
+    box.append(el('div', 'pp-slot pp-photo-actions'));            // reserved: add-to-list + share buttons
     show(0);
     card.append(box);
+  } else {
+    card.classList.add('pp--nophoto');
+    if (closeBtn) card.append(closeBtn);
   }
 
+  // ----- title, type, address -----
   const body = el('div', 'pp-body');
-  body.append(el('h3', 'pp-name', place.displayName || 'Unnamed place'));
+  const titleRow = el('div', 'pp-titlerow');
+  titleRow.append(el('h3', 'pp-name', place.displayName || 'Unnamed place'), el('div', 'pp-slot pp-slot--fav'));   // slot: favourite star
+  body.append(titleRow);
 
-  if (typeof place.rating === 'number') {
-    const row = el('div', 'pp-rating');
-    row.append(el('strong', null, place.rating.toFixed(1)));
-    const full = Math.round(place.rating);
-    const stars = el('span', 'pp-stars', '★'.repeat(full) + '☆'.repeat(Math.max(0, 5 - full)));
-    stars.setAttribute('aria-label', `${place.rating.toFixed(1)} out of 5`);
-    row.append(stars);
-    if (place.userRatingCount) row.append(el('span', 'pp-count', `(${Number(place.userRatingCount).toLocaleString()})`));
-    body.append(row);
+  const kind = el('div', 'pp-kind');
+  if (place.primaryTypeDisplayName) kind.append(place.primaryTypeDisplayName);
+  if (PRICE_LABEL[place.priceLevel]) {
+    if (kind.childNodes.length) kind.append(' • ');
+    kind.append(el('span', 'pp-price', PRICE_LABEL[place.priceLevel]));
   }
+  if (kind.childNodes.length) body.append(kind);
+  if (place.formattedAddress) body.append(el('div', 'pp-address', place.formattedAddress));
+  body.append(el('hr', 'pp-rule'));
 
+  // ----- ratings -----
+  const ratings = el('div', 'pp-ratings');
+  const list = el('div', 'pp-rlist');
+  if (typeof place.rating === 'number') {
+    const g = ratingRow('google', 'Google rating');
+    g.fill(place.rating, place.userRatingCount, place.googleMapsURI && safeUrl(place.googleMapsURI) ? place.googleMapsURI : '');
+    list.append(g);
+  }
   if (yelpUrl) {
-    const row = el('div', 'pp-yelp', 'Yelp: loading…');
-    row.classList.add('pp-yelp--loading');
-    body.append(row);
+    const y = ratingRow('yelp', 'Yelp rating');
+    y.classList.add('pp-rrow--loading');
+    list.append(y);
     fetchYelp(yelpUrl, place).then(d => {
-      if (!d) { row.remove(); return; }
-      row.classList.remove('pp-yelp--loading');
-      row.replaceChildren();
-      const target = d.url && safeUrl(d.url) && /(^|\.)yelp\.com$/i.test(new URL(d.url).hostname) ? d.url : null;
-      row.append('Yelp ', el('strong', null, d.rating.toFixed(1)), el('span', 'pp-yelp-star', ' ★'));
-      if (d.reviewCount) row.append(el('span', 'pp-count', ` (${Number(d.reviewCount).toLocaleString()})`));
-      if (target) { row.append(' · '); row.append(externalLink(target, 'View on Yelp')); }
+      if (!d) { y.remove(); return; }
+      y.classList.remove('pp-rrow--loading');
+      const target = d.url && safeUrl(d.url) && /(^|\.)yelp\.com$/i.test(new URL(d.url).hostname) ? d.url : '';
+      y.fill(d.rating, d.reviewCount, target);
     });
   }
+  list.append(el('div', 'pp-slot pp-slot--tripadvisor'));          // slot: TripAdvisor rating
+  ratings.append(list, el('div', 'pp-slot pp-gatlas'));            // slot: GATLAS score
+  body.append(ratings);
 
-  const kind = [place.primaryTypeDisplayName, PRICE_LABEL[place.priceLevel]].filter(Boolean).join(' · ');
-  if (kind) body.append(el('div', 'pp-kind', kind));
-  if (place.formattedAddress) body.append(el('div', 'pp-address', place.formattedAddress));
-
+  // ----- links -----
   const links = el('div', 'pp-links');
   if (place.googleMapsURI && safeUrl(place.googleMapsURI)) links.append(externalLink(place.googleMapsURI, 'View on Google Maps'));
   if (place.websiteURI && safeUrl(place.websiteURI)) links.append(externalLink(place.websiteURI, 'Website'));
@@ -1579,7 +1656,9 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
     if (!projection) { map.panTo(location); return; }
     const zoom = map.getZoom() ?? 12;
     const world = projection.fromLatLngToPoint(location);
-    const shift = Math.min(170, height * 0.22) / 2 ** zoom;
+    // The card is ~430 px tall and grows upward from the place: lower the place just enough to fit it.
+    const offset = Math.max(0, Math.min(height / 2 - 60, 430 + 28 - height / 2));
+    const shift = offset / 2 ** zoom;
     map.panTo(projection.fromPointToLatLng(new maps.Point(world.x, world.y - shift)));
   }
 
