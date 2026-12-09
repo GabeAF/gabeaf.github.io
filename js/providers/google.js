@@ -1450,11 +1450,22 @@ function starsEl(score) {
   return wrap;
 }
 
-// One line of the ratings column: [badge + review count] score stars. Works as a link when given an href.
+// Provider logos live in the repo's img/ folder (resolved from this file, so it works from any page URL).
+const LOGO_URL = {
+  google: new URL('../../img/google_icon.svg', import.meta.url).href,
+  yelp: new URL('../../img/yelp_icon.svg', import.meta.url).href
+};
+
+// One line of the ratings column: [logo with review-count bubble] score stars. A link when given an href.
 function ratingRow(kind, label) {
   const row = el('a', `pp-rrow pp-rrow--${kind}`);
-  const badge = el('span', 'pp-badge', kind === 'google' ? 'G' : 'Y');   // plain letter badges; swap in official logos later
+  const badge = el('span', 'pp-badge');
   badge.setAttribute('aria-hidden', 'true');
+  const logo = el('img');
+  logo.src = LOGO_URL[kind];
+  logo.alt = '';
+  logo.addEventListener('error', () => { logo.remove(); badge.classList.add('pp-badge--letter'); badge.prepend(kind === 'google' ? 'G' : 'Y'); });
+  badge.append(logo);
   const score = el('span', 'pp-score', '…');
   row.append(badge, score);
   row.title = label;
