@@ -1554,6 +1554,13 @@ function ratingRow(kind, label) {
     row.setAttribute('aria-label', `${label}: ${value.toFixed(1)} out of 5${count ? `, ${Number(count).toLocaleString()} reviews` : ''}`);
     if (href) { row.href = href; row.target = '_blank'; row.rel = 'noopener noreferrer'; }
   };
+  // Found on the service but nobody has reviewed it yet: bubble shows 0, text says "No reviews."
+  row.noReviews = href => {
+    bubble.textContent = '0'; bubble.classList.remove('pp-badge-n--empty');
+    status.textContent = 'No reviews.';
+    row.setAttribute('aria-label', `${label}: no reviews yet`);
+    if (href) { row.href = href; row.target = '_blank'; row.rel = 'noopener noreferrer'; }
+  };
   row.unavailable = () => { bubble.remove(); status.textContent = 'n/a'; row.classList.add('pp-rrow--na'); row.setAttribute('aria-label', `${label}: not available`); };
   return row;
 }
@@ -1777,7 +1784,8 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl =
       if (!d) { row.unavailable(); return; }
       let target = '';
       try { target = d.url && safeUrl(d.url) && host.test(new URL(d.url).hostname) ? d.url : ''; } catch { /* keep no link */ }
-      row.fill(d.rating, d.reviewCount, target);
+      if (!(d.rating > 0)) row.noReviews(target);
+      else row.fill(d.rating, d.reviewCount, target);
     });
   };
   if (yelpUrl) addScoreRow('yelp', 'Yelp rating', yelpUrl, /(^|\.)yelp\.com$/i);
