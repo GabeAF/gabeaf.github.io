@@ -1548,15 +1548,93 @@ function ratingRow(kind, label) {
     row.setAttribute('aria-label', `${label}: ${value.toFixed(1)} out of 5${count ? `, ${Number(count).toLocaleString()} reviews` : ''}`);
     if (href) { row.href = href; row.target = '_blank'; row.rel = 'noopener noreferrer'; }
   };
-  row.unavailable = () => { status.textContent = 'n/a'; row.classList.add('pp-rrow--na'); row.setAttribute('aria-label', `${label}: not available`); };
+  row.unavailable = () => { bubble.remove(); status.textContent = 'n/a'; row.classList.add('pp-rrow--na'); row.setAttribute('aria-label', `${label}: not available`); };
   return row;
+}
+
+// ----- GATLAS score: ring of review counts per service + combined score -----
+// Score = sum(rating x review count) / sum(review count) over the services that have a rating AND a count.
+// Ring = one slice per such service sized by its review count, drawn counterclockwise from 12 o'clock, largest first.
+const GATLAS_MIN_SHARE = 0.015;   // a service with very few reviews still gets a visible sliver (1.5% of the ring)
+function gatlasRing(parts) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 100 100');
+  svg.setAttribute('aria-hidden', 'true');
+  const R = 40.5, W = 19, C = 50;
+  const total = parts.reduce((t, p) => t + p.count, 0);
+  const draw = (cls, a0, a1) => {   // angles in radians, counterclockwise from 12 o'clock
+    const pt = a => `${(C - R * Math.sin(a)).toFixed(3)} ${(C - R * Math.cos(a)).toFixed(3)}`;
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', `M ${pt(a0)} A ${R} ${R} 0 ${a1 - a0 > Math.PI ? 1 : 0} 0 ${pt(a1)}`);
+    path.setAttribute('class', cls);
+    path.setAttribute('stroke-width', W);
+    svg.append(path);
+  };
+  if (!total) {   // loading / n/a: grey track
+    const c = document.createElementNS(SVG_NS, 'circle');
+    c.setAttribute('cx', C); c.setAttribute('cy', C); c.setAttribute('r', R); c.setAttribute('stroke-width', W);
+    c.setAttribute('class', 'pp-gseg pp-gseg--track');
+    svg.append(c);
+    return svg;
+  }
+  const sorted = parts.slice().sort((a, b) => b.count - a.count);
+  const raw = sorted.map(p => Math.max(p.count / total, GATLAS_MIN_SHARE));
+  const norm = raw.reduce((t, v) => t + v, 0);
+  if (sorted.length === 1) {
+    const c = document.createElementNS(SVG_NS, 'circle');
+    c.setAttribute('cx', C); c.setAttribute('cy', C); c.setAttribute('r', R); c.setAttribute('stroke-width', W);
+    c.setAttribute('class', `pp-gseg pp-gseg--${sorted[0].kind}`);
+    svg.append(c);
+    return svg;
+  }
+  let a = 0;
+  sorted.forEach((p, i) => {
+    const sweep = raw[i] / norm * Math.PI * 2;
+    draw(`pp-gseg pp-gseg--${p.kind}`, a, a + sweep);
+    a += sweep;
+  });
+  return svg;
+}
+
+// The right-hand column of the ratings area. Services register with expect(kind), then report with settle(kind, {rating, count} or null).
+// It shows "Loading..." until every registered service has reported, then draws, and redraws on any later report.
+function gatlasBlock() {
+  const root = el('div', 'pp-gatlas');
+  const pending = new Set();
+  const data = {};
+  let scheduled = false;
+  const render = () => {
+    scheduled = false;
+    const parts = Object.entries(data)
+      .filter(([, d]) => d && d.rating > 0 && d.rating <= 5 && d.count > 0)
+      .map(([kind, d]) => ({ kind, rating: d.rating, count: d.count }));
+    const waiting = pending.size > 0;
+    const total = parts.reduce((t, p) => t + p.count, 0);
+    const score = total ? Math.round(parts.reduce((t, p) => t + p.rating * p.count, 0) / total * 10) / 10 : null;
+    root.replaceChildren(el('div', 'pp-gtitle', 'GATLAS Score'));
+    const ring = el('div', 'pp-gring');
+    ring.append(gatlasRing(waiting ? [] : parts));
+    ring.append(el('span', 'pp-gscore', waiting ? '...' : score === null ? 'n/a' : score.toFixed(1)));
+    root.append(ring);
+    if (!waiting && score !== null) root.append(starsEl(score));
+    root.setAttribute('aria-label', waiting ? 'GATLAS score loading' : score === null ? 'GATLAS score not available'
+      : `GATLAS score ${score.toFixed(1)} out of 5, from ${total.toLocaleString()} reviews`);
+    root.setAttribute('role', 'group');
+  };
+  const schedule = () => { if (!scheduled) { scheduled = true; Promise.resolve().then(render); } };   // after the card has registered every service
+  schedule();
+  return {
+    root,
+    expect(kind) { pending.add(kind); },
+    settle(kind, d) { pending.delete(kind); data[kind] = d; schedule(); }
+  };
 }
 
 /**
  * The place card. Layout (top to bottom):
  *   photo (close, ‹ ›, credit, dots, [actions slot]) ·
  *   name [favourite slot] · type • price · address ·
- *   ratings: Google, Yelp, [TripAdvisor slot] | [GATLAS score slot] · links
+ *   ratings: Google, Yelp, TripAdvisor | GATLAS score (ring + number + stars) · links
  * The bracketed [slots] are intentionally empty for now; they only reserve the space.
  * Built with DOM calls and textContent only, so place data can never inject HTML.
  */
@@ -1645,7 +1723,9 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl =
   // ----- ratings -----
   const ratings = el('div', 'pp-ratings');
   const list = el('div', 'pp-rlist');
+  const gat = gatlasBlock();
   if (typeof place.rating === 'number') {
+    gat.settle('google', { rating: place.rating, count: place.userRatingCount });
     const g = ratingRow('google', 'Google rating');
     g.fill(place.rating, place.userRatingCount, place.googleMapsURI && safeUrl(place.googleMapsURI) ? place.googleMapsURI : '');
     list.append(g);
@@ -1654,7 +1734,9 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl =
   const addScoreRow = (kind, label, workerUrl, host, extra) => {
     const row = ratingRow(kind, label);
     list.append(row);
+    gat.expect(kind);
     fetchScore(workerUrl, place, extra).then(d => {
+      gat.settle(kind, d ? { rating: d.rating, count: d.reviewCount } : null);
       if (!d) { row.unavailable(); return; }
       let target = '';
       try { target = d.url && safeUrl(d.url) && host.test(new URL(d.url).hostname) ? d.url : ''; } catch { /* keep no link */ }
@@ -1665,7 +1747,7 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl =
   const taKind = tripadvisorUrl ? tripadvisorKind(place) : '';
   if (taKind) addScoreRow('tripadvisor', 'TripAdvisor rating', tripadvisorUrl, /(^|\.)tripadvisor\.[a-z.]+$/i, { type: taKind });
   else list.append(el('div', 'pp-slot pp-slot--tripadvisor'));     // slot kept empty while TripAdvisor is off / not applicable
-  ratings.append(list, el('div', 'pp-slot pp-gatlas'));            // slot: GATLAS score
+  ratings.append(list, gat.root);                                  // GATLAS score column
   body.append(ratings);
 
   // ----- links -----
