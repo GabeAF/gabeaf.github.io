@@ -1353,7 +1353,7 @@ function tightenViewport(vp) {
 
 // Only what the card shows is requested, because Google bills Place Details by the fields asked for.
 const PLACE_FIELDS = ['displayName', 'formattedAddress', 'location', 'rating', 'userRatingCount', 'photos',
-  'googleMapsURI', 'websiteURI', 'priceLevel', 'primaryTypeDisplayName', 'primaryType', 'types'];
+  'googleMapsURI', 'websiteURI', 'priceLevel', 'primaryTypeDisplayName', 'primaryType', 'types', 'addressComponents'];
 const PRICE_LABEL = { INEXPENSIVE: '$', MODERATE: '$$', EXPENSIVE: '$$$', VERY_EXPENSIVE: '$$$$' };
 
 // A place clicked twice is not fetched (or billed) twice.
@@ -1454,6 +1454,12 @@ function fetchScore(workerUrl, place, extra = {}) {
 // The TripAdvisor ID finder only knows restaurants and hotels, so other kinds of place get no TripAdvisor row.
 const TA_RESTAURANT = /(^|_)(restaurant|cafe|coffee_shop|bakery|bar|pub|meal_takeaway|meal_delivery|food|diner|brunch|steak_house|pizza|sushi|ramen|ice_cream_shop|dessert|tea_house|wine_bar|fast_food|sandwich_shop|seafood|barbecue|breakfast|bistro|buffet|deli|donut|bagel|juice|brewery|gastropub)(_|$)/;
 const TA_HOTEL = /(^|_)(hotel|lodging|motel|resort|inn|hostel|bed_and_breakfast|guest_house|cottage|extended_stay|campground|rv_park)(_|$)/;
+// Google's first-level area ("Wales", "Texas") and country, sent so the Worker can search "<name> <region>" when a town search fails.
+function areaParts(place) {
+  const comps = Array.isArray(place.addressComponents) ? place.addressComponents : [];
+  const pick = type => comps.find(c => Array.isArray(c.types) && c.types.includes(type))?.longText || '';
+  return { region: pick('administrative_area_level_1'), country: pick('country') };
+}
 function tripadvisorKind(place) {
   const types = [place.primaryType, ...(Array.isArray(place.types) ? place.types : [])].filter(Boolean);
   if (types.some(t => TA_HOTEL.test(t))) return 'hotel';
@@ -1776,7 +1782,7 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl =
   };
   if (yelpUrl) addScoreRow('yelp', 'Yelp rating', yelpUrl, /(^|\.)yelp\.com$/i);
   const taKind = tripadvisorUrl ? tripadvisorKind(place) : '';
-  if (taKind) addScoreRow('tripadvisor', 'TripAdvisor rating', tripadvisorUrl, /(^|\.)tripadvisor\.[a-z.]+$/i, { type: taKind });
+  if (taKind) addScoreRow('tripadvisor', 'TripAdvisor rating', tripadvisorUrl, /(^|\.)tripadvisor\.[a-z.]+$/i, { type: taKind, ...areaParts(place) });
   else list.append(el('div', 'pp-slot pp-slot--tripadvisor'));     // slot kept empty while TripAdvisor is off / not applicable
   ratings.append(list, gat.root);                                  // GATLAS score column
   body.append(ratings);
