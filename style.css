@@ -424,7 +424,18 @@ body.paper .stage::before {
 .pp-stars-outline polygon { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
 .pp-stars-fill polygon { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
 .pp-slot--tripadvisor { min-height: 38px; }                    /* reserved: TripAdvisor rating */
-.pp-gatlas { flex: 0 0 112px; margin-left: 12px; border-left: 1px solid var(--pp-rule); }   /* reserved: GATLAS score */
+/* GATLAS score column: title, ring of review counts (counterclockwise, largest first), combined score in the middle, stars below */
+.pp-gatlas { flex: 0 0 112px; margin-left: 12px; padding: 0 0 8px 6px; border-left: 1px solid var(--pp-rule); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; }
+.pp-gtitle { color: var(--pp-faint); font-size: 0.86rem; line-height: 1.1; text-align: center; white-space: nowrap; }
+.pp-gring { position: relative; width: 76px; height: 76px; }
+.pp-gring svg { display: block; width: 100%; height: 100%; }
+.pp-gseg { fill: none; }
+.pp-gseg--google { stroke: var(--pp-google); }
+.pp-gseg--yelp { stroke: var(--pp-yelp); }
+.pp-gseg--tripadvisor { stroke: var(--pp-tripadvisor); }
+.pp-gseg--track { stroke: #e3e6e8; }
+.pp-gscore { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 1.55rem; font-weight: 700; }
+.pp-gatlas .pp-stars { color: #f9c626; }
 
 /* links */
 .pp-links { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; }
