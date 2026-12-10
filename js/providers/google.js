@@ -1555,6 +1555,11 @@ function ratingRow(kind, label) {
 // ----- GATLAS score: ring of review counts per service + combined score -----
 // Score = sum(rating x review count) / sum(review count) over the services that have a rating AND a count.
 // Ring = one slice per such service sized by its review count, drawn counterclockwise from 12 o'clock, largest first.
+const GATLAS_NAME = { google: 'Google', yelp: 'Yelp', tripadvisor: 'Tripadvisor' };
+function gatlasTip(p, total) {   // "Tripadvisor - 16 - 0.2%"; a share below 0.1% reads "<0.1%"
+  const pct = p.count / total * 100;
+  return `${GATLAS_NAME[p.kind] || p.kind} - ${Math.round(p.count).toLocaleString()} - ${pct < 0.1 ? '<0.1%' : pct.toFixed(1) + '%'}`;
+}
 const GATLAS_MIN_SHARE = 0.015;   // a service with very few reviews still gets a visible sliver (1.5% of the ring)
 function gatlasRing(parts) {
   const svg = document.createElementNS(SVG_NS, 'svg');
@@ -1562,11 +1567,12 @@ function gatlasRing(parts) {
   svg.setAttribute('aria-hidden', 'true');
   const R = 40.5, W = 19, C = 50;
   const total = parts.reduce((t, p) => t + p.count, 0);
-  const draw = (cls, a0, a1) => {   // angles in radians, counterclockwise from 12 o'clock
+  const draw = (cls, a0, a1, tip) => {   // angles in radians, counterclockwise from 12 o'clock
     const pt = a => `${(C - R * Math.sin(a)).toFixed(3)} ${(C - R * Math.cos(a)).toFixed(3)}`;
     const path = document.createElementNS(SVG_NS, 'path');
     path.setAttribute('d', `M ${pt(a0)} A ${R} ${R} 0 ${a1 - a0 > Math.PI ? 1 : 0} 0 ${pt(a1)}`);
     path.setAttribute('class', cls);
+    path.setAttribute('data-tip', tip);
     path.setAttribute('stroke-width', W);
     svg.append(path);
   };
@@ -1584,13 +1590,14 @@ function gatlasRing(parts) {
     const c = document.createElementNS(SVG_NS, 'circle');
     c.setAttribute('cx', C); c.setAttribute('cy', C); c.setAttribute('r', R); c.setAttribute('stroke-width', W);
     c.setAttribute('class', `pp-gseg pp-gseg--${sorted[0].kind}`);
+    c.setAttribute('data-tip', gatlasTip(sorted[0], total));
     svg.append(c);
     return svg;
   }
   let a = 0;
   sorted.forEach((p, i) => {
     const sweep = raw[i] / norm * Math.PI * 2;
-    draw(`pp-gseg pp-gseg--${p.kind}`, a, a + sweep);
+    draw(`pp-gseg pp-gseg--${p.kind}`, a, a + sweep, gatlasTip(p, total));
     a += sweep;
   });
   return svg;
@@ -1614,9 +1621,33 @@ function gatlasBlock() {
     root.replaceChildren(el('div', 'pp-gtitle', 'GATLAS Score'));
     const ring = el('div', 'pp-gring');
     ring.append(gatlasRing(waiting ? [] : parts));
-    ring.append(el('span', 'pp-gscore', waiting ? '...' : score === null ? 'n/a' : score.toFixed(1)));
+    ring.append(el('span', `pp-gscore${waiting ? ' pp-gscore--wait' : score === null ? ' pp-gscore--na' : ''}`, waiting ? '...' : score === null ? 'n/a' : score.toFixed(1)));
+    const tip = el('div', 'pp-gtip');
+    tip.hidden = true;
+    ring.append(tip);
+    let tipTimer = 0;
+    const showTip = e => {
+      const seg = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+      if (!seg) { tip.hidden = true; return; }
+      tip.textContent = seg.getAttribute('data-tip');
+      tip.hidden = false;
+      const r = ring.getBoundingClientRect();
+      const k = r.width / ring.offsetWidth || 1;   // the card may be scaled
+      // Centre the tip on the pointer, but keep it inside the card (the card clips anything that sticks out of it).
+      const w = tip.offsetWidth, x = (e.clientX - r.left) / k;
+      tip.style.left = `${Math.max(w / 2 - 72, Math.min(ring.offsetWidth + 16 - w / 2, x))}px`;
+      tip.style.top = `${(e.clientY - r.top) / k - 10}px`;
+      clearTimeout(tipTimer);
+      if (e.pointerType === 'touch') tipTimer = setTimeout(() => { tip.hidden = true; }, 2500);
+    };
+    ring.addEventListener('pointerdown', showTip);
+    ring.addEventListener('pointermove', showTip);
+    ring.addEventListener('pointerleave', () => { tip.hidden = true; });
     root.append(ring);
-    if (!waiting && score !== null) root.append(starsEl(score));
+    if (!waiting && score !== null) {
+      root.append(starsEl(score));
+      root.append(el('div', 'pp-gcount', `${total.toLocaleString()} total review${total === 1 ? '' : 's'}`));
+    }
     root.setAttribute('aria-label', waiting ? 'GATLAS score loading' : score === null ? 'GATLAS score not available'
       : `GATLAS score ${score.toFixed(1)} out of 5, from ${total.toLocaleString()} reviews`);
     root.setAttribute('role', 'group');
