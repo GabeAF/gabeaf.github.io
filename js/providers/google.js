@@ -1429,7 +1429,31 @@ function placePopupSettings(config) {
 // card shows immediately and this fills in later; one request per place per page visit.
 const YELP_TIMEOUT_MS = 30000;   // after this a Yelp / TripAdvisor row shows "n/a" (the Worker keeps going and caches its answer for next time)
 const yelpCache = new globalThis.Map();   // (also used for TripAdvisor: the key includes the Worker URL)
-function fetchScore(workerUrl, place, extra = {}) {
+// The Worker streams its progress as it works (one JSON object per line): {"progress":{"step":1,"total":3}} while it moves
+// on to fallback searches, then {"final":{...result}}. A cached answer or an older Worker replies with plain JSON instead.
+async function readScore(url, signal, onProgress) {
+  const res = await fetch(url, { signal });
+  if (!res.ok) return null;
+  if (!res.body || !(res.headers.get('Content-Type') || '').includes('ndjson')) return res.json();
+  const reader = res.body.getReader(), decoder = new TextDecoder();
+  let buf = '', result = null;
+  const take = line => {
+    if (!line.trim()) return;
+    let m; try { m = JSON.parse(line); } catch { return; }
+    if (m.progress) onProgress(m.progress); else if (m.final) result = m.final;
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) { take(buf.slice(0, i)); buf = buf.slice(i + 1); }
+  }
+  take(buf);
+  return result;
+}
+const yelpProgress = new globalThis.Map();   // same keys as yelpCache: latest progress + listeners (a card reopened mid-search joins in)
+function fetchScore(workerUrl, place, extra = {}, onProgress = null) {
   const loc = place.location;
   const lat = typeof loc?.lat === 'function' ? loc.lat() : loc?.lat;
   const lng = typeof loc?.lng === 'function' ? loc.lng() : loc?.lng;
@@ -1439,8 +1463,10 @@ function fetchScore(workerUrl, place, extra = {}) {
     const q = new URLSearchParams({ name: place.displayName, address: place.formattedAddress, lat: lat.toFixed(5), lng: lng.toFixed(5), ...extra });
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), YELP_TIMEOUT_MS);
-    yelpCache.set(key, fetch(`${workerUrl}/?${q}`, { signal: ctl.signal })
-      .then(r => (r.ok ? r.json() : null))
+    const prog = { last: null, subs: new Set() };
+    yelpProgress.set(key, prog);
+    const note = p => { prog.last = p; prog.subs.forEach(f => f(p)); };
+    yelpCache.set(key, readScore(`${workerUrl}/?${q}&stream=1`, ctl.signal, note)
       .catch(() => null)
       .finally(() => clearTimeout(timer))
       .then(d => {
@@ -1448,6 +1474,8 @@ function fetchScore(workerUrl, place, extra = {}) {
         return d && d.found ? d : null;
       }));
   }
+  const prog = yelpProgress.get(key);
+  if (onProgress && prog) { prog.subs.add(onProgress); if (prog.last) onProgress(prog.last); }
   return yelpCache.get(key);
 }
 
@@ -1544,7 +1572,7 @@ function ratingRow(kind, label) {
   logo.addEventListener('error', () => { logo.remove(); badge.classList.add('pp-badge--letter'); badge.prepend(LOGO_LETTER[kind] || '?'); });
   const bubble = el('span', 'pp-badge-n pp-badge-n--empty');   // empty until the count is known
   badge.append(logo, bubble);
-  const status = el('span', 'pp-status', 'Loading...');
+  const status = el('span', 'pp-status', 'Searching...');
   row.append(badge, status);
   row.title = label;
   row.fill = (value, count, href) => {
@@ -1561,6 +1589,8 @@ function ratingRow(kind, label) {
     row.setAttribute('aria-label', `${label}: no reviews yet`);
     if (href) { row.href = href; row.target = '_blank'; row.rel = 'noopener noreferrer'; }
   };
+  // Worker moved on to fallback search `step` of `total`.
+  row.progress = (step, total) => { if (status.isConnected) status.textContent = `Checking sources... (${step}/${total})`; };
   row.unavailable = () => { bubble.remove(); status.textContent = 'n/a'; row.classList.add('pp-rrow--na'); row.setAttribute('aria-label', `${label}: not available`); };
   return row;
 }
@@ -1774,12 +1804,12 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl =
     g.fill(place.rating, place.userRatingCount, place.googleMapsURI && safeUrl(place.googleMapsURI) ? place.googleMapsURI : '');
     list.append(g);
   }
-  // Yelp and TripAdvisor rows: logo + empty bubble + "Loading...", then the score, or "n/a" (miss, error or timeout).
+  // Yelp and TripAdvisor rows: logo + empty bubble + "Searching..." (then "Checking sources... (n/total)" while the Worker tries fallbacks), then the score, or "n/a" (miss, error or timeout).
   const addScoreRow = (kind, label, workerUrl, host, extra) => {
     const row = ratingRow(kind, label);
     list.append(row);
     gat.expect(kind);
-    fetchScore(workerUrl, place, extra).then(d => {
+    fetchScore(workerUrl, place, extra, p => row.progress(p.step, p.total)).then(d => {
       gat.settle(kind, d ? { rating: d.rating, count: d.reviewCount } : null);
       if (!d) { row.unavailable(); return; }
       let target = '';
