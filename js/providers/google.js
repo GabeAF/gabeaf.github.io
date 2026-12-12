@@ -1383,6 +1383,8 @@ function popupScale(container) {
   return Math.max(0.4, fitted * (isPhoneSized(container) ? POPUP_MOBILE_FACTOR : 1));
 }
 
+const CARD_TAIL_H = 28;   // the tail tip is this far below the card's bottom edge (.pp-wrap::after in style.css; flat origin uses the same 28)
+
 /** How far (px) below the middle of the view a place should sit so that its card (blockPx tall, hanging above it) is centred. */
 function cardOffsetPx(blockPx, viewHeight) {
   return Math.max(0, Math.min(POPUP_CENTERING * blockPx / 2, viewHeight / 2 - 40));   // never so low that the place leaves the view
@@ -1589,12 +1591,8 @@ function ratingRow(kind, label) {
     row.setAttribute('aria-label', `${label}: no reviews yet`);
     if (href) { row.href = href; row.target = '_blank'; row.rel = 'noopener noreferrer'; }
   };
-  // Worker moved on to fallback search `step` of `total`, or (phase 'verifying') handed a possible match to the second actor.
-  row.progress = (step, total, phase) => {
-    if (!status.isConnected) return;
-    if (phase === 'verifying') status.textContent = 'Verifying...';
-    else if (Number.isFinite(step) && Number.isFinite(total)) status.textContent = `Checking sources... (${step}/${total})`;
-  };
+  // Worker moved on to fallback search `step` of `total`.
+  row.progress = (step, total) => { if (status.isConnected) status.textContent = `Checking sources... (${step}/${total})`; };
   row.unavailable = () => { bubble.remove(); status.textContent = 'n/a'; row.classList.add('pp-rrow--na'); row.setAttribute('aria-label', `${label}: not available`); };
   return row;
 }
@@ -1716,11 +1714,11 @@ function gatlasBlock() {
  * The bracketed [slots] are intentionally empty for now; they only reserve the space.
  * Built with DOM calls and textContent only, so place data can never inject HTML.
  */
-function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl = '', tripadvisorUrl = '' } = {}) {
-  const card = el('div', bare ? 'pp pp--bare' : 'pp');
+function buildPlaceCard(place, { maxPhotos = 3, onClose, yelpUrl = '', tripadvisorUrl = '' } = {}) {
+  const card = el('div', 'pp');
   card.addEventListener('click', ev => ev.stopPropagation());
 
-  const closeBtn = !bare && onClose ? el('button', 'pp-close', '✕') : null;
+  const closeBtn = onClose ? el('button', 'pp-close', '✕') : null;
   if (closeBtn) {
     closeBtn.type = 'button';
     closeBtn.setAttribute('aria-label', 'Close');
@@ -1808,12 +1806,12 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl =
     g.fill(place.rating, place.userRatingCount, place.googleMapsURI && safeUrl(place.googleMapsURI) ? place.googleMapsURI : '');
     list.append(g);
   }
-  // Yelp and TripAdvisor rows: logo + empty bubble + "Searching..." (then "Checking sources... (n/total)" while the Worker tries fallbacks, and "Verifying..." while it checks a possible match), then the score, or "n/a" (miss, error or timeout).
+  // Yelp and TripAdvisor rows: logo + empty bubble + "Searching..." (then "Checking sources... (n/total)" while the Worker tries fallbacks), then the score, or "n/a" (miss, error or timeout).
   const addScoreRow = (kind, label, workerUrl, host, extra) => {
     const row = ratingRow(kind, label);
     list.append(row);
     gat.expect(kind);
-    fetchScore(workerUrl, place, extra, p => row.progress(p.step, p.total, p.phase)).then(d => {
+    fetchScore(workerUrl, place, extra, p => row.progress(p.step, p.total)).then(d => {
       gat.settle(kind, d ? { rating: d.rating, count: d.reviewCount } : null);
       if (!d) { row.unavailable(); return; }
       let target = '';
@@ -2093,12 +2091,24 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
       if (seq !== popupSeq || !place.location) return;
       if (!popover) {
         popover = new PopoverElement({ open: false, altitudeMode: 'CLAMP_TO_GROUND' });
+        // Google draws its bubble (white box, shadow, tail) from the element's own background / radius / shadow / padding, and its
+        // tail copies the background colour. Clearing those leaves only our card, which brings its own rounded shape, tail and shadow.
+        Object.assign(popover.style, { background: 'transparent', boxShadow: 'none', borderRadius: '0', padding: '0' });
+        // Google lifts its box 12 px above the anchor to make room for its own tail; our card places its own tail tip instead.
+        popover.style.setProperty('--gmp-popover-pixel-offset-y', '12px');
         globe.append(popover);
       }
       onPlaceOpen?.();
-      const card = buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, bare: true, yelpUrl: popupCfg.yelpUrl, tripadvisorUrl: popupCfg.tripadvisorUrl });
-      card.style.zoom = String(popupScale(container));          // grows the layout, so Google's bubble resizes with it
-      popover.replaceChildren(card);
+      // The SAME card as on the flat map (rounded card + tail + shadow, scaled about the tail tip). It is taken out of the flow
+      // (absolute), so Google's box around it is zero-sized: its max-width / max-height limits and the overflow clipping of its
+      // inner box no longer apply to the card, and the box's top-left corner is exactly the anchor point. The transform then moves
+      // the card up and left so that the tail TIP (28 px below the card's bottom edge) sits on that point.
+      const scale = popupScale(container);
+      const wrap = el('div', 'pp-wrap');
+      Object.assign(wrap.style, { position: 'absolute', left: '0', top: '0', marginBottom: '0',
+        transform: `translate(-50%, calc(-100% - ${CARD_TAIL_H}px)) scale(${scale})` });
+      wrap.append(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, onClose: closePlacePopup, yelpUrl: popupCfg.yelpUrl, tripadvisorUrl: popupCfg.tripadvisorUrl }));
+      popover.replaceChildren(wrap);
       popover.positionAnchor = { lat: place.location.lat(), lng: place.location.lng(), altitude: 0 };
       popover.open = true;
       if (pan) panGlobeToCard(place.location.lat(), place.location.lng());
