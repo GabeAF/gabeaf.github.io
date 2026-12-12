@@ -1589,8 +1589,12 @@ function ratingRow(kind, label) {
     row.setAttribute('aria-label', `${label}: no reviews yet`);
     if (href) { row.href = href; row.target = '_blank'; row.rel = 'noopener noreferrer'; }
   };
-  // Worker moved on to fallback search `step` of `total`.
-  row.progress = (step, total) => { if (status.isConnected) status.textContent = `Checking sources... (${step}/${total})`; };
+  // Worker moved on to fallback search `step` of `total`, or (phase 'verifying') handed a possible match to the second actor.
+  row.progress = (step, total, phase) => {
+    if (!status.isConnected) return;
+    if (phase === 'verifying') status.textContent = 'Verifying...';
+    else if (Number.isFinite(step) && Number.isFinite(total)) status.textContent = `Checking sources... (${step}/${total})`;
+  };
   row.unavailable = () => { bubble.remove(); status.textContent = 'n/a'; row.classList.add('pp-rrow--na'); row.setAttribute('aria-label', `${label}: not available`); };
   return row;
 }
@@ -1804,12 +1808,12 @@ function buildPlaceCard(place, { maxPhotos = 3, bare = false, onClose, yelpUrl =
     g.fill(place.rating, place.userRatingCount, place.googleMapsURI && safeUrl(place.googleMapsURI) ? place.googleMapsURI : '');
     list.append(g);
   }
-  // Yelp and TripAdvisor rows: logo + empty bubble + "Searching..." (then "Checking sources... (n/total)" while the Worker tries fallbacks), then the score, or "n/a" (miss, error or timeout).
+  // Yelp and TripAdvisor rows: logo + empty bubble + "Searching..." (then "Checking sources... (n/total)" while the Worker tries fallbacks, and "Verifying..." while it checks a possible match), then the score, or "n/a" (miss, error or timeout).
   const addScoreRow = (kind, label, workerUrl, host, extra) => {
     const row = ratingRow(kind, label);
     list.append(row);
     gat.expect(kind);
-    fetchScore(workerUrl, place, extra, p => row.progress(p.step, p.total)).then(d => {
+    fetchScore(workerUrl, place, extra, p => row.progress(p.step, p.total, p.phase)).then(d => {
       gat.settle(kind, d ? { rating: d.rating, count: d.reviewCount } : null);
       if (!d) { row.unavailable(); return; }
       let target = '';
