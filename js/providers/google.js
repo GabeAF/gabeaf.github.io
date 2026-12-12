@@ -1427,7 +1427,7 @@ function placePopupSettings(config) {
 
 // Yelp / TripAdvisor score via the user's Cloudflare Workers. Slow the first time (the Worker runs scrapers), so the
 // card shows immediately and this fills in later; one request per place per page visit.
-const YELP_TIMEOUT_MS = 30000;   // after this a Yelp / TripAdvisor row shows "n/a" (the Worker keeps going and caches its answer for next time)
+const YELP_TIMEOUT_MS = 60000;   // after this a Yelp / TripAdvisor row shows "n/a" (the Worker keeps going and caches its answer for next time)
 const yelpCache = new globalThis.Map();   // (also used for TripAdvisor: the key includes the Worker URL)
 // The Worker streams its progress as it works (one JSON object per line): {"progress":{"step":1,"total":3}} while it moves
 // on to fallback searches, then {"final":{...result}}. A cached answer or an older Worker replies with plain JSON instead.
