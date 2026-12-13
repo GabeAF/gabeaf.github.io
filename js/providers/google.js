@@ -2106,6 +2106,19 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
       return last;
     };
 
+    // Opening a popover makes Google glide the camera onto the place (about half a second, seen in the trace). A flight started
+    // meanwhile is cancelled by it, so wait until the camera centre has stopped moving.
+    const centreKey = () => { const ce = globe.center; return ce ? `${Number(ce.lat).toFixed(6)},${Number(ce.lng).toFixed(6)}` : ''; };
+    {
+      const tw = performance.now();
+      let prev = centreKey(), since = performance.now();
+      while (performance.now() - tw < 2000 && performance.now() - since < 350) {
+        await new Promise(res => setTimeout(res, 50));
+        if (stale()) return;
+        const k = centreKey();
+        if (k !== prev) { prev = k; since = performance.now(); }
+      }
+    }
     const m0 = await settledMeasure(1500);
     if (stale()) return;
     const blockPx = m0 ? m0.tipY - m0.topY : (POPUP_H + CARD_TAIL_H) * scale;        // visible height of card + tail
