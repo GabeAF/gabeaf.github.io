@@ -1387,6 +1387,9 @@ const CARD_TAIL_H = 28;   // the tail tip is this far below the card's bottom ed
 // Scrolling over the globe's place card zooms the globe (see onCardWheel): range limits in metres, and how much of the way to the
 // wanted range each animation frame covers (0-1, bigger = snappier).
 const CARD_ZOOM_MIN_RANGE = 30, CARD_ZOOM_MAX_RANGE = 6e7, CARD_ZOOM_EASE = 0.25;
+// Zooming keeps the ground point under the cursor in place while the camera is closer than this (metres); farther out the globe's
+// curvature makes that unreliable (and the cursor may be off the globe), so the view just zooms about its centre.
+const CARD_ZOOM_CURSOR_MAX_RANGE = 4e6;
 
 /** How far (px) below the middle of the view a place should sit so that its card (blockPx tall, hanging above it) is centred. */
 function cardOffsetPx(blockPx, viewHeight) {
@@ -1410,6 +1413,13 @@ function destinationPoint(lat, lng, bearingDeg, meters) {
   const p2 = Math.asin(Math.sin(p1) * Math.cos(d) + Math.cos(p1) * Math.sin(d) * Math.cos(br));
   const l2 = l1 + Math.atan2(Math.sin(br) * Math.sin(d) * Math.cos(p1), Math.cos(d) - Math.sin(p1) * Math.sin(p2));
   return { lat: p2 * 180 / Math.PI, lng: ((l2 * 180 / Math.PI + 540) % 360) - 180 };
+}
+// Initial bearing (degrees) and distance (metres) from the first point to the second.
+function bearingDistance(lat1, lng1, lat2, lng2) {
+  const R = 6371000, rad = x => x * Math.PI / 180, p1 = rad(lat1), p2 = rad(lat2), dl = rad(lng2 - lng1);
+  const y = Math.sin(dl) * Math.cos(p2), x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  const h = Math.sin((p2 - p1) / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  return { bearing: Math.atan2(y, x) * 180 / Math.PI, meters: 2 * R * Math.asin(Math.min(1, Math.sqrt(h))) };
 }
 /** Where the globe camera should look so the place sits below the middle of the view (screen-up is the camera's heading). */
 function globeCenterForCard(lat, lng, { range, tilt = 0, heading = 0 }, container) {
@@ -2077,18 +2087,53 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
 
   // Scrolling over the card zooms the globe. The card sits inside Google's popover, and its wheel events never reached the globe's own
   // zoom handling (zooming out with the mouse over or near the card did nothing), so the wheel is handled here: it changes the camera
-  // range, eased over a few frames, about the centre of the view. A part of the card that can scroll by itself keeps its own scrolling.
-  let zoomTarget = null, zoomRaf = 0;
-  function stopCardZoom() { zoomTarget = null; if (zoomRaf) cancelAnimationFrame(zoomRaf); zoomRaf = 0; }
+  // range, eased over a few frames, TOWARDS THE CURSOR: when the wheel starts, the ground point under the cursor is worked out from the
+  // camera (centre, heading, tilt, assumed field of view x the learned `globeFovFactor`), and every frame the camera centre is moved so that
+  // the same point stays under the cursor as the range changes. A part of the card that can scroll by itself keeps its own scrolling.
+  let zoomTarget = null, zoomRaf = 0, zoomAnchor = null;
+  function stopCardZoom() { zoomTarget = null; zoomAnchor = null; if (zoomRaf) cancelAnimationFrame(zoomRaf); zoomRaf = 0; }
+  const metresPerPx = (range, h) => 2 * range * Math.tan(GLOBE_FOV_DEG * Math.PI / 360) / h * globeFovFactor;
+  // Remembers which ground point is under the cursor (null when that cannot be worked out: then the zoom is about the view centre).
+  function setZoomAnchor(ev, range) {
+    zoomAnchor = null;
+    if (!(range <= CARD_ZOOM_CURSOR_MAX_RANGE) || !Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)) return;
+    const rect = globe.getBoundingClientRect();
+    const c = globe.center;
+    if (!(rect.height > 50) || !c || !Number.isFinite(c.lat) || !Number.isFinite(c.lng)) return;
+    const heading = globe.heading || 0, tilt = globe.tilt || 0;
+    const cosTilt = Math.max(0.5, Math.cos(tilt * Math.PI / 180));
+    const dx = ev.clientX - (rect.left + rect.width / 2), dy = rect.top + rect.height / 2 - ev.clientY;   // pixels right of / above the centre
+    const m = metresPerPx(range, rect.height);
+    const forward = dy * m / cosTilt, right = dx * m;                                                       // metres on the ground
+    const bearing = heading + Math.atan2(right, forward) * 180 / Math.PI;                                  // screen-up = the camera's heading
+    zoomAnchor = { x: ev.clientX, y: ev.clientY, dx, dy, h: rect.height, cosTilt, bearing, altitude: c.altitude || 0,
+      point: destinationPoint(c.lat, c.lng, bearing, Math.hypot(forward, right)) };
+  }
+  // Camera centre that keeps the anchored point under the cursor at this range (about the view centre beyond the cursor limit).
+  function anchoredCenter(range) {
+    const a = zoomAnchor, m = metresPerPx(Math.min(range, CARD_ZOOM_CURSOR_MAX_RANGE), a.h);
+    const wantForward = a.dy * m / a.cosTilt, wantRight = a.dx * m;      // where the point must be, in metres from the centre (screen frame)
+    const heading = globe.heading || 0;
+    let c = destinationPoint(a.point.lat, a.point.lng, a.bearing + 180, Math.hypot(wantForward, wantRight));
+    // Reversing a bearing is only exact on a flat map (meridians converge), so measure where the point really lands from this
+    // centre and nudge the centre by what is missing; two passes bring it well inside a pixel.
+    for (let i = 0; i < 2; i++) {
+      const bd = bearingDistance(c.lat, c.lng, a.point.lat, a.point.lng), rel = (bd.bearing - heading) * Math.PI / 180;
+      const missForward = bd.meters * Math.cos(rel) - wantForward, missRight = bd.meters * Math.sin(rel) - wantRight;
+      c = destinationPoint(c.lat, c.lng, heading + Math.atan2(missRight, missForward) * 180 / Math.PI, Math.hypot(missForward, missRight));
+    }
+    return { lat: c.lat, lng: c.lng, altitude: a.altitude };
+  }
   function cardZoomFrame() {
     zoomRaf = 0;
     const cur = globe.range;
-    if (zoomTarget === null || !Number.isFinite(cur) || cur <= 0) { zoomTarget = null; return; }
+    if (zoomTarget === null || !Number.isFinite(cur) || cur <= 0) { zoomTarget = null; zoomAnchor = null; return; }
     const ratio = zoomTarget / cur;
-    if (Math.abs(Math.log(ratio)) < 0.003) { globe.range = zoomTarget; zoomTarget = null; return; }
+    if (Math.abs(Math.log(ratio)) < 0.003) { globe.range = zoomTarget; if (zoomAnchor) globe.center = anchoredCenter(zoomTarget); zoomTarget = null; zoomAnchor = null; return; }
     globe.range = cur * Math.pow(ratio, CARD_ZOOM_EASE);
+    if (zoomAnchor) globe.center = anchoredCenter(globe.range);
     // Google may hold the range at a limit of its own: stop once a step no longer moves it.
-    if (!(Math.abs(Math.log(globe.range / cur)) > 1e-4)) { zoomTarget = null; return; }
+    if (!(Math.abs(Math.log(globe.range / cur)) > 1e-4)) { zoomTarget = null; zoomAnchor = null; return; }
     zoomRaf = requestAnimationFrame(cardZoomFrame);
   }
   function onCardWheel(ev) {
@@ -2105,6 +2150,8 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
     const px = ev.deltaMode === 1 ? ev.deltaY * 16 : ev.deltaMode === 2 ? ev.deltaY * 400 : ev.deltaY;
     const cur = zoomTarget ?? globe.range;
     if (!px || !Number.isFinite(cur) || cur <= 0) return;
+    // The anchor is kept while the cursor stays put (no drift while notches pile up) and taken anew from the CURRENT camera when it moved.
+    if (!zoomAnchor || Math.hypot(ev.clientX - zoomAnchor.x, ev.clientY - zoomAnchor.y) > 3) setZoomAnchor(ev, globe.range);
     zoomTarget = Math.min(CARD_ZOOM_MAX_RANGE, Math.max(CARD_ZOOM_MIN_RANGE, cur * Math.exp(px * (ev.ctrlKey ? 0.01 : 0.0015))));
     if (!zoomRaf) zoomRaf = requestAnimationFrame(cardZoomFrame);
   }
