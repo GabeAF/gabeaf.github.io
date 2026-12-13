@@ -1384,6 +1384,9 @@ function popupScale(container) {
 }
 
 const CARD_TAIL_H = 28;   // the tail tip is this far below the card's bottom edge (.pp-wrap::after in style.css; flat origin uses the same 28)
+// Scrolling over the globe's place card zooms the globe (see onCardWheel): range limits in metres, and how much of the way to the
+// wanted range each animation frame covers (0-1, bigger = snappier).
+const CARD_ZOOM_MIN_RANGE = 30, CARD_ZOOM_MAX_RANGE = 6e7, CARD_ZOOM_EASE = 0.25;
 
 /** How far (px) below the middle of the view a place should sit so that its card (blockPx tall, hanging above it) is centred. */
 function cardOffsetPx(blockPx, viewHeight) {
@@ -2072,6 +2075,41 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
     if (popover) popover.open = false;
   }
 
+  // Scrolling over the card zooms the globe. The card sits inside Google's popover, and its wheel events never reached the globe's own
+  // zoom handling (zooming out with the mouse over or near the card did nothing), so the wheel is handled here: it changes the camera
+  // range, eased over a few frames, about the centre of the view. A part of the card that can scroll by itself keeps its own scrolling.
+  let zoomTarget = null, zoomRaf = 0;
+  function stopCardZoom() { zoomTarget = null; if (zoomRaf) cancelAnimationFrame(zoomRaf); zoomRaf = 0; }
+  function cardZoomFrame() {
+    zoomRaf = 0;
+    const cur = globe.range;
+    if (zoomTarget === null || !Number.isFinite(cur) || cur <= 0) { zoomTarget = null; return; }
+    const ratio = zoomTarget / cur;
+    if (Math.abs(Math.log(ratio)) < 0.003) { globe.range = zoomTarget; zoomTarget = null; return; }
+    globe.range = cur * Math.pow(ratio, CARD_ZOOM_EASE);
+    // Google may hold the range at a limit of its own: stop once a step no longer moves it.
+    if (!(Math.abs(Math.log(globe.range / cur)) > 1e-4)) { zoomTarget = null; return; }
+    zoomRaf = requestAnimationFrame(cardZoomFrame);
+  }
+  function onCardWheel(ev) {
+    for (const n of ev.composedPath()) {                       // only our own card is checked, up to its outer box
+      if (n.classList?.contains('pp-wrap')) break;
+      if (typeof Element === 'undefined' || !(n instanceof Element)) continue;
+      if (/(auto|scroll)/.test(getComputedStyle(n).overflowY) && n.scrollHeight > n.clientHeight + 1) {
+        const canScroll = ev.deltaY < 0 ? n.scrollTop > 0 : n.scrollTop + n.clientHeight < n.scrollHeight - 1;
+        if (canScroll) return;                                 // let it scroll; zoom only when it cannot scroll any further
+      }
+    }
+    ev.preventDefault();
+    ev.stopPropagation();                                      // Google's own handler must not also react (double zoom)
+    const px = ev.deltaMode === 1 ? ev.deltaY * 16 : ev.deltaMode === 2 ? ev.deltaY * 400 : ev.deltaY;
+    const cur = zoomTarget ?? globe.range;
+    if (!px || !Number.isFinite(cur) || cur <= 0) return;
+    zoomTarget = Math.min(CARD_ZOOM_MAX_RANGE, Math.max(CARD_ZOOM_MIN_RANGE, cur * Math.exp(px * (ev.ctrlKey ? 0.01 : 0.0015))));
+    if (!zoomRaf) zoomRaf = requestAnimationFrame(cardZoomFrame);
+  }
+  globe.addEventListener('pointerdown', stopCardZoom);        // a drag on the globe itself takes over from our zoom
+
   // Slides the camera so the CARD (card + tail) is centred in the view: the place ends up half a card height below the middle.
   // The card's real size and the place's real screen position are measured from the page (our card is plain DOM), so only the
   // camera's pixels-per-metre is assumed (GLOBE_FOV_DEG). That assumption is checked after the move, and if the place did not land
@@ -2205,6 +2243,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
         Object.assign(popover.style, { background: 'transparent', boxShadow: 'none', borderRadius: '0', padding: '0' });
         // Google lifts its box 12 px above the anchor to make room for its own tail; our card places its own tail tip instead.
         popover.style.setProperty('--gmp-popover-pixel-offset-y', '12px');
+        popover.addEventListener('wheel', onCardWheel, { capture: true, passive: false });   // scrolling over the card zooms the globe
         globe.append(popover);
       }
       onPlaceOpen?.();
@@ -2220,6 +2259,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
       popover.replaceChildren(wrap);
       popover.positionAnchor = { lat: place.location.lat(), lng: place.location.lng(), altitude: 0 };
       popover.open = true;
+      stopCardZoom();                                       // a wheel zoom in progress must not fight the camera flight below
       if (pan) panGlobeToCard(place.location.lat(), place.location.lng(), wrap, scale, seq);
     } catch (err) {
       console.warn('Could not load place details (is Places API (New) enabled?):', err);
@@ -2303,6 +2343,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
     destroy() {
       cleanupLines();
       clearSearchPin();
+      stopCardZoom();
       popupSeq++;
       popover?.remove();
       globe.remove();
