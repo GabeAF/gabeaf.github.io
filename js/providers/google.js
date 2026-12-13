@@ -2113,14 +2113,24 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
     const targetY = container.getBoundingClientRect().top + h / 2 + px;
     const c = destinationPoint(lat, lng, heading, px * metersPerPx());
     log('flying', { measured: Boolean(m0), blockPx: Math.round(blockPx), wantedPx: Math.round(px), range: Math.round(range), tilt, heading, fovFactor: +globeFovFactor.toFixed(3), to: c });
+    // Diagnostic: where the camera centre and the place are on screen every 150 ms around the move (printed once, as a table).
+    const trace = [], t00 = performance.now();
+    const midNow = () => container.getBoundingClientRect().top + h / 2;
+    const sample = tag => {
+      const m = measure(), ce = globe.center;
+      trace.push({ ms: Math.round(performance.now() - t00), tag, centerLat: ce && +Number(ce.lat).toFixed(5), centerLng: ce && +Number(ce.lng).toFixed(5), range: Math.round(globe.range), pinBelowMiddlePx: m ? Math.round(m.tipY - midNow()) : null });
+    };
+    sample('before');
+    const sampler = setInterval(() => sample(''), 150);
     const arrived = new Promise(res => {
-      const done = () => { clearTimeout(t); globe.removeEventListener?.('gmp-animationend', done); res(); };
+      const done = () => { sample('animationend'); clearTimeout(t); globe.removeEventListener?.('gmp-animationend', done); res(); };
       const t = setTimeout(done, 1500);
       globe.addEventListener('gmp-animationend', done);
     });
     globe.flyCameraTo({ endCamera: { center: { lat: c.lat, lng: c.lng, altitude: 0 }, range, tilt, heading }, durationMillis: 800 });
     await arrived;
-    await new Promise(res => setTimeout(res, 300));    // the popover is moved a moment AFTER the camera stops: do not trust a card that is still where it was
+    await new Promise(res => setTimeout(res, 300));
+    clearInterval(sampler);    // the popover is moved a moment AFTER the camera stops: do not trust a card that is still where it was
     if (stale()) return;
     const m1 = await settledMeasure(1500);
     if (stale()) return;
@@ -2129,7 +2139,9 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
     // middle. How far below it really sits tells the true metres-per-pixel.
     const midY = container.getBoundingClientRect().top + h / 2;
     const offset = m1.tipY - midY, err = targetY - m1.tipY;
-    log('landed', { wantedPx: Math.round(px), gotPx: Math.round(offset), leftPx: Math.round(err) });
+    clearInterval(sampler); sample('landed');
+    log('landed', { wantedPx: Math.round(px), gotPx: Math.round(offset), leftPx: Math.round(err), placeLat: +lat.toFixed(5), placeLng: +lng.toFixed(5), flewToLat: +c.lat.toFixed(5), flewToLng: +c.lng.toFixed(5) });
+    console.info('[atlas] globe card pan trace: ' + JSON.stringify(trace));
     if (Math.abs(offset) > 3 * h) { log('the card is far outside the view, so it was not measured correctly; leaving the camera'); return; }
     if (Math.abs(err) <= 12) return;
     if (offset > 20 && px > 20) {
