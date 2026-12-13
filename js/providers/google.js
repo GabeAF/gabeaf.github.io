@@ -1398,6 +1398,9 @@ function cardBlockPx(wrap, scale) {
 
 // Globe: turns "this many pixels below the middle" into metres on the ground. The camera's field of view is assumed (unverified).
 const GLOBE_FOV_DEG = 35;
+// Learned correction to that assumed field of view (1 = as assumed). After the first card pan the real screen movement of the
+// place is measured and this is adjusted, so later pans land right the first time.
+let globeFovFactor = 1;
 function destinationPoint(lat, lng, bearingDeg, meters) {
   const R = 6371000, d = meters / R, br = bearingDeg * Math.PI / 180, p1 = lat * Math.PI / 180, l1 = lng * Math.PI / 180;
   const p2 = Math.asin(Math.sin(p1) * Math.cos(d) + Math.cos(p1) * Math.sin(d) * Math.cos(br));
@@ -1408,7 +1411,7 @@ function destinationPoint(lat, lng, bearingDeg, meters) {
 function globeCenterForCard(lat, lng, { range, tilt = 0, heading = 0 }, container) {
   const h = container.clientHeight || 700;
   const px = cardOffsetPx(popupScale(container) * POPUP_H, h);
-  const metersPerPx = 2 * range * Math.tan(GLOBE_FOV_DEG * Math.PI / 360) / h;
+  const metersPerPx = 2 * range * Math.tan(GLOBE_FOV_DEG * Math.PI / 360) / h * globeFovFactor;
   return destinationPoint(lat, lng, heading, px * metersPerPx / Math.max(0.5, Math.cos(tilt * Math.PI / 180)));
 }
 
@@ -2068,12 +2071,57 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
     if (popover) popover.open = false;
   }
 
-  // Slides the camera so the place sits below the middle of the view and its card is centred (same heading, tilt and distance).
-  function panGlobeToCard(lat, lng) {
+  // Slides the camera so the CARD (card + tail) is centred in the view: the place ends up half a card height below the middle.
+  // The card's real size and the place's real screen position are measured from the page (our card is plain DOM), so only the
+  // camera's pixels-per-metre is assumed (GLOBE_FOV_DEG). That assumption is checked after the move, and if the place did not land
+  // where intended the camera makes one short corrective move and `globeFovFactor` is adjusted for the next card.
+  async function panGlobeToCard(lat, lng, wrap, scale, seq) {
+    const nextFrame = () => new Promise(r => requestAnimationFrame(() => r()));
+    await nextFrame(); await nextFrame();                      // the card is on the page and laid out
+    if (seq !== popupSeq) return;
     const range = globe.range, tilt = globe.tilt || 0, heading = globe.heading || 0;
     if (!Number.isFinite(range)) return;
-    const c = globeCenterForCard(lat, lng, { range, tilt, heading }, container);
+    const h = container.clientHeight || 700;
+    const cosTilt = Math.max(0.5, Math.cos(tilt * Math.PI / 180));
+    const metersPerPx = () => 2 * range * Math.tan(GLOBE_FOV_DEG * Math.PI / 360) / h * globeFovFactor / cosTilt;
+    // Screen position of the place (the card's tail tip) and the card's top edge, in page pixels.
+    const measure = () => {
+      const r = wrap.getBoundingClientRect();
+      return r.height > 50 ? { tipY: r.bottom + CARD_TAIL_H * scale, topY: r.top } : null;
+    };
+    const m0 = measure();
+    const blockPx = m0 ? m0.tipY - m0.topY : (POPUP_H + CARD_TAIL_H) * scale;        // visible height of card + tail
+    const px = cardOffsetPx(blockPx, h);                                            // the place sits this far below the middle
+    const targetY = container.getBoundingClientRect().top + h / 2 + px;
+    const c = destinationPoint(lat, lng, heading, px * metersPerPx());
+    const settled = () => new Promise(res => {
+      const done = () => { clearTimeout(t); globe.removeEventListener?.('gmp-animationend', done); res(); };
+      const t = setTimeout(done, 1500);
+      globe.addEventListener('gmp-animationend', done);
+    });
+    const arrived = settled();
     globe.flyCameraTo({ endCamera: { center: { lat: c.lat, lng: c.lng, altitude: 0 }, range, tilt, heading }, durationMillis: 800 });
+    if (!m0) return;
+    await arrived;
+    if (seq !== popupSeq) return;
+    const m1 = measure();
+    if (!m1) return;
+    // The camera centre was put `px * assumed metres-per-pixel` metres from the place, so the place should now sit `px` below the
+    // middle. How far below it really sits tells the true metres-per-pixel.
+    const midY = container.getBoundingClientRect().top + h / 2;
+    const offset = m1.tipY - midY, err = targetY - m1.tipY;
+    console.debug('[atlas] globe card pan', { wantedPx: Math.round(px), gotPx: Math.round(offset), leftPx: Math.round(err), fovFactor: +globeFovFactor.toFixed(3) });
+    if (Math.abs(err) <= 12) return;
+    if (offset > 20 && px > 20) {
+      globeFovFactor = Math.max(0.3, Math.min(3, globeFovFactor * px / offset));
+    } else if (Math.abs(offset) <= 20 && px > 20) {
+      console.warn('The globe did not move as expected when the card opened; leaving the camera where it is.');
+      return;
+    }
+    const now = globe.center;
+    if (!now || !Number.isFinite(now.lat)) return;
+    const d = destinationPoint(now.lat, now.lng, err > 0 ? heading : heading + 180, Math.abs(err) * metersPerPx());
+    globe.flyCameraTo({ endCamera: { center: { lat: d.lat, lng: d.lng, altitude: 0 }, range, tilt, heading }, durationMillis: 500 });
   }
 
   // `e` is a click event from Google, or { placeId } for a search result (its details are already cached then).
@@ -2111,7 +2159,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
       popover.replaceChildren(wrap);
       popover.positionAnchor = { lat: place.location.lat(), lng: place.location.lng(), altitude: 0 };
       popover.open = true;
-      if (pan) panGlobeToCard(place.location.lat(), place.location.lng());
+      if (pan) panGlobeToCard(place.location.lat(), place.location.lng(), wrap, scale, seq);
     } catch (err) {
       console.warn('Could not load place details (is Places API (New) enabled?):', err);
     }
