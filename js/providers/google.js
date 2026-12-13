@@ -2079,7 +2079,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
   // Google lays the popover out and positions it a little AFTER we ask, and again after every camera move, so every measurement
   // waits until the card has a size / has stopped moving. Progress is logged ("[atlas] globe card pan ...", console Info level).
   async function panGlobeToCard(lat, lng, wrap, scale, seq) {
-    const log = (msg, data) => console.info('[atlas] globe card pan: ' + msg, data ?? '');
+    const log = () => {};
     const nextFrame = () => new Promise(r => requestAnimationFrame(() => r()));
     const stale = () => seq !== popupSeq;
     const range = globe.range, tilt = globe.tilt || 0, heading = globe.heading || 0;
@@ -2167,7 +2167,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
     const offset = m1.tipY - midY, err = targetY - m1.tipY;
     clearInterval(sampler); sample('landed');
     log('landed', { wantedPx: Math.round(px), gotPx: Math.round(offset), leftPx: Math.round(err), placeLat: +lat.toFixed(5), placeLng: +lng.toFixed(5), flewToLat: +c.lat.toFixed(5), flewToLng: +c.lng.toFixed(5) });
-    console.info('[atlas] globe card pan trace: ' + JSON.stringify(trace));
+    
     if (Math.abs(offset) > 3 * h) { log('the card is far outside the view, so it was not measured correctly; leaving the camera'); return; }
     if (Math.abs(err) <= 12) return;
     if (offset > 20 && px > 20) {
