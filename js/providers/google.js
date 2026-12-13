@@ -2120,7 +2120,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
         await new Promise(res => setTimeout(res, 80));
         if (stale()) return;
         const d = distTo(globe.center);
-        if (performance.now() - t0o > 160 && d > prevD + 0.5 && d > 2 && refly < 6) { refly++; fly(300); }
+        if (performance.now() - t0o > 160 && d > prevD + 3 && d > 2 && refly < 6) { refly++; fly(300); }
         prevD = d;
         if (d < 2 && performance.now() - t0o > 500) break;     // it got there and stayed
       }
@@ -2161,12 +2161,17 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
     };
     sample('before');
     const sampler = setInterval(() => sample(''), 150);
-    const arrived = new Promise(res => {
+    // Already within a few pixels of the wanted centre (the early flight got there): do not start a second flight, it only jerks.
+    const ceNow = globe.center;
+    const offM = ceNow ? Math.hypot((ceNow.lat - c.lat) * 111320, (ceNow.lng - c.lng) * 111320 * Math.cos(lat * Math.PI / 180)) : Infinity;
+    const skipFly = offM < 6 * metersPerPx();
+    const arrived = skipFly ? Promise.resolve() : new Promise(res => {
       const done = () => { sample('animationend'); clearTimeout(t); globe.removeEventListener?.('gmp-animationend', done); res(); };
       const t = setTimeout(done, 1500);
       globe.addEventListener('gmp-animationend', done);
     });
-    globe.flyCameraTo({ endCamera: { center: { lat: c.lat, lng: c.lng, altitude: 0 }, range, tilt, heading }, durationMillis: 450 });
+    if (!skipFly) globe.flyCameraTo({ endCamera: { center: { lat: c.lat, lng: c.lng, altitude: 0 }, range, tilt, heading }, durationMillis: 450 });
+    if (skipFly) log('already in place, no second flight', { offM: Math.round(offM * 10) / 10 });
     await arrived;
     await new Promise(res => setTimeout(res, 300));
     clearInterval(sampler);    // the popover is moved a moment AFTER the camera stops: do not trust a card that is still where it was
