@@ -1401,6 +1401,7 @@ const GLOBE_FOV_DEG = 35;
 // Learned correction to that assumed field of view (1 = as assumed). After the first card pan the real screen movement of the
 // place is measured and this is adjusted, so later pans land right the first time.
 let globeFovFactor = 1;
+let lastBlockPx = 0;     // height of the last card measured on the globe: a better first guess than the default size
 function destinationPoint(lat, lng, bearingDeg, meters) {
   const R = 6371000, d = meters / R, br = bearingDeg * Math.PI / 180, p1 = lat * Math.PI / 180, l1 = lng * Math.PI / 180;
   const p2 = Math.asin(Math.sin(p1) * Math.cos(d) + Math.cos(p1) * Math.sin(d) * Math.cos(br));
@@ -2109,7 +2110,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
     // Head for the estimated card position at once, and keep heading there if Google's recentre onto the place pulls the camera back.
     // (A flight restarted over and over would stutter, so it is re-issued only when the camera is seen moving AWAY from the goal.)
     {
-      const est = destinationPoint(lat, lng, heading, cardOffsetPx((POPUP_H + CARD_TAIL_H) * scale, h) * metersPerPx());
+      const est = destinationPoint(lat, lng, heading, cardOffsetPx(lastBlockPx || (POPUP_H + CARD_TAIL_H) * scale, h) * metersPerPx());
       const cosLat = Math.cos(lat * Math.PI / 180);
       const distTo = ce => ce ? Math.hypot((ce.lat - est.lat) * 111320, (ce.lng - est.lng) * 111320 * cosLat) : Infinity;
       const fly = ms => globe.flyCameraTo({ endCamera: { center: { lat: est.lat, lng: est.lng, altitude: 0 }, range, tilt, heading }, durationMillis: ms });
@@ -2148,6 +2149,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
     const m0 = await settledMeasure(1500);
     if (stale()) return;
     const blockPx = m0 ? m0.tipY - m0.topY : (POPUP_H + CARD_TAIL_H) * scale;        // visible height of card + tail
+    if (m0) lastBlockPx = blockPx;
     const px = cardOffsetPx(blockPx, h);                                            // the place sits this far below the middle
     const targetY = container.getBoundingClientRect().top + h / 2 + px;
     const c = destinationPoint(lat, lng, heading, px * metersPerPx());
@@ -2164,7 +2166,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
     // Already within a few pixels of the wanted centre (the early flight got there): do not start a second flight, it only jerks.
     const ceNow = globe.center;
     const offM = ceNow ? Math.hypot((ceNow.lat - c.lat) * 111320, (ceNow.lng - c.lng) * 111320 * Math.cos(lat * Math.PI / 180)) : Infinity;
-    const skipFly = offM < 6 * metersPerPx();
+    const skipFly = offM < 24 * metersPerPx();
     const arrived = skipFly ? Promise.resolve() : new Promise(res => {
       const done = () => { sample('animationend'); clearTimeout(t); globe.removeEventListener?.('gmp-animationend', done); res(); };
       const t = setTimeout(done, 1500);
