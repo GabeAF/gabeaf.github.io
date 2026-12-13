@@ -2120,7 +2120,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
       while (performance.now() - tw < 2000 && performance.now() - since < 350) {
         await nextFrame();
         if (stale()) return;
-        if (onPlace()) break;                      // it has arrived: go at once
+        if (onPlace() && performance.now() - tw > 700) break;   // arrived (Google's recentre can start up to ~0.5 s after the card opens, even when the camera is already there)
         const k = centreKey();
         if (k !== prev) { prev = k; since = performance.now(); }
         else if (performance.now() - since > 400 && performance.now() - tw > 450) break;   // nothing is moving it
@@ -2173,7 +2173,9 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
     if (offset > 20 && px > 20) {
       globeFovFactor = Math.max(0.3, Math.min(3, globeFovFactor * px / offset));
     } else if (Math.abs(offset) <= 20 && px > 20) {
-      log('the place did not move off the middle, so the camera move had no visible effect; leaving it');
+      // Google's recentre can land AFTER our flight and undo it: fly once more, now that it has had its say.
+      log('the place did not move off the middle: Google probably recentred after our flight; flying once more');
+      globe.flyCameraTo({ endCamera: { center: { lat: c.lat, lng: c.lng, altitude: 0 }, range, tilt, heading }, durationMillis: 600 });
       return;
     }
     const now = globe.center;
