@@ -2264,9 +2264,8 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
       searchPin.append(searchPinGraphic(1));
       globe.append(searchPin);
       const range = rangeForViewport(place.viewport);
-      // With a card to show, the camera looks a little beyond the place so that the place sits below the middle.
       const showCard = Boolean(place.id) && popupCfg.enabled && Boolean(PopoverElement) && canInspectPlaces();
-      const look = showCard ? globeCenterForCard(place.lat, place.lng, { range, tilt: 0, heading: 0 }, container) : place;
+      const look = place;     // fly onto the place itself; with a card, the camera then moves once more to centre the card (panGlobeToCard)
       globe.flyCameraTo({
         // Always ends looking straight down (tilt 0) and north-up.
         endCamera: { center: { lat: look.lat, lng: look.lng, altitude: 0 }, range, tilt: 0, heading: 0 },
@@ -2284,7 +2283,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
         started = true;
         if (showCard) {
           clearSearchPin();
-          openPlacePopup({ placeId: place.id }, { pan: false });     // the camera is already positioned
+          openPlacePopup({ placeId: place.id });     // pans to the card once Google has finished centring on the place
           return;
         }
         const steps = PIN_FADE_STEPS;
