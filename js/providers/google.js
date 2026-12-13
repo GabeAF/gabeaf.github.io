@@ -2120,7 +2120,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
       while (performance.now() - tw < 2000 && performance.now() - since < 350) {
         await nextFrame();
         if (stale()) return;
-        if (onPlace() && performance.now() - tw > 700) break;   // arrived (Google's recentre can start up to ~0.5 s after the card opens, even when the camera is already there)
+        if (onPlace() && performance.now() - tw > 600) break;   // arrived (Google's recentre can start up to ~0.5 s after the card opens, even when the camera is already there)
         const k = centreKey();
         if (k !== prev) { prev = k; since = performance.now(); }
         else if (performance.now() - since > 400 && performance.now() - tw > 450) break;   // nothing is moving it
