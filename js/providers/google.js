@@ -2107,26 +2107,6 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
       return last;
     };
 
-    // Head for the estimated card position at once, and keep heading there if Google's recentre onto the place pulls the camera back.
-    // (A flight restarted over and over would stutter, so it is re-issued only when the camera is seen moving AWAY from the goal.)
-    {
-      const est = destinationPoint(lat, lng, heading, cardOffsetPx(lastBlockPx || (POPUP_H + CARD_TAIL_H) * scale, h) * metersPerPx());
-      const cosLat = Math.cos(lat * Math.PI / 180);
-      const distTo = ce => ce ? Math.hypot((ce.lat - est.lat) * 111320, (ce.lng - est.lng) * 111320 * cosLat) : Infinity;
-      const fly = ms => globe.flyCameraTo({ endCamera: { center: { lat: est.lat, lng: est.lng, altitude: 0 }, range, tilt, heading }, durationMillis: ms });
-      fly(450);
-      let prevD = distTo(globe.center), refly = 0;
-      const t0o = performance.now();
-      while (performance.now() - t0o < 900) {
-        await new Promise(res => setTimeout(res, 80));
-        if (stale()) return;
-        const d = distTo(globe.center);
-        if (performance.now() - t0o > 160 && d > prevD + 3 && d > 2 && refly < 6) { refly++; fly(300); }
-        prevD = d;
-        if (d < 2 && performance.now() - t0o > 500) break;     // it got there and stayed
-      }
-      log('override', { reflights: refly, leftM: Math.round(prevD) });
-    }
     // Opening a popover makes Google glide the camera onto the place (about half a second, seen in the trace). A flight started
     // meanwhile is cancelled by it, so wait until the camera centre has stopped moving.
     const centreKey = () => { const ce = globe.center; return ce ? `${Number(ce.lat).toFixed(6)},${Number(ce.lng).toFixed(6)}` : ''; };
@@ -2143,7 +2123,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
         if (onPlace()) break;                      // it has arrived: go at once
         const k = centreKey();
         if (k !== prev) { prev = k; since = performance.now(); }
-        else if (performance.now() - since > 150 && performance.now() - tw > 250) break;   // nothing is moving it
+        else if (performance.now() - since > 400 && performance.now() - tw > 450) break;   // nothing is moving it
       }
     }
     const m0 = await settledMeasure(1500);
