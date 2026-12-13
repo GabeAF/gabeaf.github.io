@@ -1367,15 +1367,15 @@ function getPlace(id, fetchIt) {
 }
 
 // How much to enlarge the card (1.125 = 12.5 % bigger than the base design), reduced when the map area is too small to hold it,
-// and then made POPUP_MOBILE_FACTOR (25 % smaller) on phone-sized screens (the same 700 px breakpoint as the page layout).
+// and then made POPUP_MOBILE_FACTOR (25 % smaller) on phone-sized screens (the same  px breakpoint as the page layout).
 const POPUP_SCALE = 1.125, POPUP_W = 360, POPUP_H = 450;
 const POPUP_MOBILE_FACTOR = 0.75;
 // Where the card ends up when a place opens: 1 = the card is centred in the view (so the place sits about half a card height
 // below the middle); 0 = the place is centred and the card hangs above it. Anything between moves part of the way.
 const POPUP_CENTERING = 1;
 function isPhoneSized(container) {
-  try { if (window.matchMedia) return window.matchMedia('(max-width: 700px)').matches; } catch { /* use the width below */ }
-  return (container.clientWidth || 1000) <= 700;
+  try { if (window.matchMedia) return window.matchMedia('(max-width: px)').matches; } catch { /* use the width below */ }
+  return (container.clientWidth || 1000) <= ;
 }
 function popupScale(container) {
   const w = container.clientWidth || 1000, h = container.clientHeight || 700;
@@ -2120,7 +2120,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
       while (performance.now() - tw < 2000 && performance.now() - since < 350) {
         await nextFrame();
         if (stale()) return;
-        if (onPlace() && performance.now() - tw > 700) break;   // arrived (Google's recentre can start up to ~0.5 s after the card opens, even when the camera is already there)
+        if (onPlace() && performance.now() - tw > 600) break;   // arrived (Google's recentre can start up to ~0.5 s after the card opens, even when the camera is already there)
         const k = centreKey();
         if (k !== prev) { prev = k; since = performance.now(); }
         else if (performance.now() - since > 400 && performance.now() - tw > 450) break;   // nothing is moving it
