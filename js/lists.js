@@ -12,14 +12,17 @@
  *
  * Data model (what is stored per saved place is a SNAPSHOT, so a list renders without any Places API call):
  *   list = { id, name, color, emoji, kind ('favorites' | ''), sort, createdAt, updatedAt, deletedAt }
- *   item = { listId, placeId, name, lat, lng, address, type, note, addedAt, updatedAt, deletedAt }     key = listId|placeId
+ *   item = { listId, placeId, name, lat, lng, address, type, note, sources, addedAt, updatedAt, deletedAt }     key = listId|placeId
+ *
+ * NOTE AND SOURCES BELONG TO THE PLACE, not to one list: they are written to every list-entry of the place (so the Worker needs no
+ * new table) and read back from the most recently changed entry. `sources` = [{ url, platform, kind }] (see parseSource).
  */
 
 export const FAVORITES_ID = 'favorites';
 export const LIST_COLORS = ['#e6194b', '#f58231', '#f4b400', '#3cb44b', '#0fa3b1', '#4363d8', '#911eb4', '#f032e6', '#9a6324', '#5f6368'];
 const DEFAULT_COLOR = LIST_COLORS[5];
 const FAVORITES_COLOR = '#f4b400';
-const NAME_MAX = 60, NOTE_MAX = 500, FIELD_MAX = 200;
+const NAME_MAX = 60, NOTE_MAX = 500, FIELD_MAX = 200, SOURCES_MAX = 8, SOURCE_URL_MAX = 300;
 const DOC_KEY = 'atlas.lists.v1', DEVICE_KEY = 'atlas.device.v1', HIDDEN_KEY = 'atlas.lists.hidden', BACKUP_KEY = 'atlas.lists.backup';
 const BATCH = 40;                     // records sent per request
 const FUTURE_SLACK_MS = 10 * 60 * 1000;   // a record dated further ahead than this is clamped (a wrong clock must not win forever)
@@ -32,6 +35,78 @@ const clip = (v, max) => String(v ?? '').slice(0, max);
 const emojiClip = v => [...String(v ?? '').trim()].slice(0, 4).join('');
 const keyOf = (listId, placeId) => listId + '|' + placeId;
 const ID_RE = /^[A-Za-z0-9_-]{1,40}$/, PLACE_RE = /^[A-Za-z0-9_-]{1,200}$/;
+
+/* ---------- social links ("Source(s)" on the place card) ---------- */
+const PLATFORMS = ['instagram', 'tiktok', 'youtube', 'facebook', 'twitter', 'reddit', 'bluesky'];
+export const PLATFORM_NAMES = { instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube', facebook: 'Facebook', twitter: 'X', reddit: 'Reddit', bluesky: 'Bluesky', link: 'Link' };
+
+/**
+ * Reads a pasted link: which platform it is, and whether it points at an ACCOUNT (a profile / channel / page / subreddit) or a POST
+ * (one post, reel, video, tweet...). Anything else is a plain 'link'. Returns { url, platform, kind, label } or null if it is not a web link.
+ */
+export function parseSource(input) {
+  let text = String(input ?? '').trim();
+  if (!text || /\s/.test(text)) return null;
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(text)) text = 'https://' + text;
+  let u;
+  try { u = new URL(text); } catch { return null; }
+  if (!/^https?:$/.test(u.protocol) || !u.hostname.includes('.')) return null;
+  u.protocol = 'https:'; u.hash = '';
+  const host = u.hostname.toLowerCase().replace(/^(www|m|mobile|web|touch)\./, '');
+  const seg = u.pathname.split('/').filter(Boolean).map(x => decodeURIComponent(x.replace(/%(?![0-9a-f]{2})/gi, '%25')));
+  const first = (seg[0] || '').toLowerCase(), second = (seg[1] || '').toLowerCase();
+  let platform = 'link', kind = 'link', label = host;
+  const is = (...hosts) => hosts.some(h => host === h || host.endsWith('.' + h));
+
+  if (is('instagram.com', 'instagr.am')) {
+    platform = 'instagram';
+    if (['p', 'reel', 'reels', 'tv', 'stories'].includes(first) && seg.length > 1) { kind = 'post'; label = 'Instagram post'; }
+    else if (seg.length && !['explore', 'accounts', 'direct', 'about', 'developer'].includes(first)) { kind = 'account'; label = '@' + seg[0]; }
+  } else if (is('tiktok.com')) {
+    platform = 'tiktok';
+    if (host.split('.')[0] === 'vm' || host.split('.')[0] === 'vt' || first === 't') { kind = 'post'; label = 'TikTok post'; }
+    else if (first.startsWith('@')) { kind = ['video', 'photo'].includes(second) ? 'post' : 'account'; label = kind === 'post' ? 'TikTok post' : seg[0]; }
+  } else if (is('youtube.com', 'youtu.be', 'youtube-nocookie.com')) {
+    platform = 'youtube';
+    if (host === 'youtu.be' || ['watch', 'shorts', 'live', 'embed', 'playlist', 'clip'].includes(first)) { kind = 'post'; label = 'YouTube video'; }
+    else if (first.startsWith('@') || ['channel', 'c', 'user'].includes(first)) { kind = 'account'; label = first.startsWith('@') ? seg[0] : (seg[1] || 'YouTube channel'); }
+  } else if (is('facebook.com', 'fb.com', 'fb.watch', 'fb.me')) {
+    platform = 'facebook';
+    if (host === 'fb.watch') { kind = 'post'; label = 'Facebook video'; }
+    else if (['watch', 'reel', 'reels', 'photo', 'photo.php', 'permalink.php', 'story.php', 'share', 'video', 'videos', 'photos'].includes(first)
+      || ['posts', 'videos', 'photos', 'reel', 'reels'].includes(second)) { kind = 'post'; label = 'Facebook post'; }
+    else if (first === 'profile.php' || (seg.length && !['sharer', 'sharer.php', 'login', 'dialog', 'help', 'policies', 'events', 'marketplace'].includes(first))) { kind = 'account'; label = seg[0] === 'profile.php' ? 'Facebook profile' : seg[0]; }
+  } else if (is('twitter.com', 'x.com', 't.co')) {
+    platform = 'twitter';
+    if (second === 'status' || second === 'statuses' || host === 't.co') { kind = 'post'; label = 'X post'; }
+    else if (seg.length && !['i', 'home', 'explore', 'search', 'intent', 'share', 'hashtag', 'settings', 'login'].includes(first)) { kind = 'account'; label = '@' + seg[0]; }
+  } else if (is('reddit.com', 'redd.it')) {
+    platform = 'reddit';
+    if (host === 'redd.it' || seg.includes('comments') || seg[2] === 's' || first === 'gallery') { kind = 'post'; label = 'Reddit post'; }
+    else if (['r', 'u', 'user'].includes(first) && seg[1]) { kind = 'account'; label = `${first === 'r' ? 'r' : 'u'}/${seg[1]}`; }
+  } else if (is('bsky.app')) {
+    platform = 'bluesky';
+    if (first === 'profile' && seg[1]) { if (second && seg[2] === 'post') { kind = 'post'; label = 'Bluesky post'; } else { kind = 'account'; label = '@' + seg[1]; } }
+  }
+  const url = u.toString();
+  if (url.length > SOURCE_URL_MAX) return null;
+  return { url, platform, kind, label };
+}
+
+function cleanSources(v) {
+  let arr = v;
+  if (typeof arr === 'string') { try { arr = JSON.parse(arr); } catch { arr = []; } }
+  if (!Array.isArray(arr)) return [];
+  const out = [], seen = new Set();
+  for (const x of arr) {
+    const p = parseSource(typeof x === 'string' ? x : x?.url);
+    if (!p || seen.has(p.url)) continue;
+    seen.add(p.url);
+    out.push({ url: p.url, platform: p.platform, kind: p.kind });
+    if (out.length >= SOURCES_MAX) break;
+  }
+  return out;
+}
 
 function cleanList(r, now) {
   if (!r || typeof r !== 'object') return null;
@@ -64,7 +139,7 @@ function cleanItem(r, now) {
     listId, placeId,
     name: clip(r.name, 120).trim() || 'Saved place',
     lat: hasPos ? lat : 0, lng: hasPos ? lng : 0,
-    address: clip(r.address, FIELD_MAX), type: clip(r.type, 80), note: clip(r.note, NOTE_MAX),
+    address: clip(r.address, FIELD_MAX), type: clip(r.type, 80), note: clip(r.note, NOTE_MAX), sources: cleanSources(r.sources),
     addedAt: Number(r.addedAt) > 0 ? Number(r.addedAt) : updatedAt,
     updatedAt, deletedAt
   };
@@ -283,7 +358,8 @@ export class ListStore {
     if (cur && !cur.deletedAt) return { ...cur };
     if (this.totalItems() >= this.maxPlaces) throw new Error(`You can save up to ${this.maxPlaces} place${this.maxPlaces === 1 ? '' : 's'}.`);
     const t = this._stamp(cur?.updatedAt);
-    const it = { ...probe, note: cur?.note || '', addedAt: t, updatedAt: t, deletedAt: null };
+    const known = this._placeFields(placeId);            // a place already saved elsewhere brings its note and sources along
+    const it = { ...probe, note: known ? known.note : cur?.note || '', sources: known ? known.sources : cur?.sources || [], addedAt: t, updatedAt: t, deletedAt: null };
     this.doc.items[k] = it;
     this._touchItem(it);
     this._after();
@@ -299,13 +375,67 @@ export class ListStore {
     return true;
   }
 
-  setNote(listId, placeId, note) {
-    const it = this.doc.items[keyOf(listId, placeId)];
-    if (!it || it.deletedAt) return false;
-    it.note = clip(note, NOTE_MAX);
-    this._touchItem(it);
+  /* ----- note, sources and bookmarks of a PLACE (shared by all the lists it is in) ----- */
+  _placeItems(placeId) {
+    const out = [];
+    for (const it of Object.values(this.doc.items)) if (it.placeId === placeId && !it.deletedAt && this._liveList(it.listId)) out.push(it);
+    return out;
+  }
+  /** { note, sources } as last written (from the most recently changed list-entry of the place), or null if the place is not saved. */
+  _placeFields(placeId) {
+    const items = this._placeItems(placeId);
+    if (!items.length) return null;
+    const it = items.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a));
+    return { note: it.note || '', sources: (it.sources || []).map(x => ({ ...x })) };
+  }
+  getNote(placeId) { return this._placeFields(placeId)?.note || ''; }
+  getSources(placeId) { return this._placeFields(placeId)?.sources || []; }
+
+  _setPlaceField(placeId, patch) {
+    const items = this._placeItems(placeId);
+    if (!items.length) return false;
+    for (const it of items) { Object.assign(it, patch); this._touchItem(it); }
     this._after();
     return true;
+  }
+  setPlaceNote(placeId, note) {
+    note = clip(note, NOTE_MAX);
+    if (this.getNote(placeId) === note) return false;
+    return this._setPlaceField(placeId, { note });
+  }
+  /** Adds a link (any web address; it is recognised as Instagram, TikTok, ... account or post). Throws a readable error if it cannot. */
+  addSource(placeId, input) {
+    const p = parseSource(input);
+    if (!p) throw new Error('That does not look like a web link.');
+    const cur = this.getSources(placeId);
+    if (cur.some(x => x.url === p.url)) throw new Error('That link is already added.');
+    if (cur.length >= SOURCES_MAX) throw new Error(`You can add up to ${SOURCES_MAX} links.`);
+    if (!this._setPlaceField(placeId, { sources: [...cur, { url: p.url, platform: p.platform, kind: p.kind }] })) throw new Error('Save the place to a list first.');
+    return p;
+  }
+  removeSource(placeId, url) {
+    const cur = this.getSources(placeId);
+    const next = cur.filter(x => x.url !== url);
+    return next.length !== cur.length && this._setPlaceField(placeId, { sources: next });
+  }
+
+  /**
+   * The ribbons on the card (at most `max`, default 3), left to right. They are the lists the place was added to FIRST, newest of
+   * those on the left and the oldest rightmost; Favorites, if the place is in it, is always the gold ribbon at the far right (it takes
+   * one of the places, pushing out the leftmost). `more` = the lists that did not fit (the "+3").
+   */
+  bookmarks(placeId, max = 3) {
+    const rows = [];
+    for (const it of Object.values(this.doc.items)) {
+      if (it.placeId !== placeId || it.deletedAt) continue;
+      const l = this._liveList(it.listId);
+      if (l) rows.push({ l, at: it.addedAt });
+    }
+    const fav = rows.find(r => r.l.id === FAVORITES_ID);
+    const others = rows.filter(r => r.l.id !== FAVORITES_ID).sort((a, b) => a.at - b.at || a.l.createdAt - b.l.createdAt);
+    const shown = others.slice(0, fav ? max - 1 : max).reverse().map(r => r.l);
+    if (fav) shown.push(fav.l);
+    return { shown: shown.map(l => ({ id: l.id, name: l.name, color: l.color, emoji: l.emoji, favorite: l.kind === 'favorites' })), more: rows.length - shown.length, total: rows.length };
   }
 
   /** Saves the place in the list, or removes it if it is already there. Returns true when it is now saved. */
