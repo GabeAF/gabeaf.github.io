@@ -4,33 +4,29 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>World Atlas</title>
-  <meta name="description" content="An interactive map and globe of points of interest around the world.">
-  <link rel="stylesheet" href="style.css?v=20261210c">
+  <meta name="description" content="An interactive map and globe for saving places to your own lists.">
+  <link rel="stylesheet" href="style.css?v=20261213a">
 </head>
 <body>
   <aside id="sidebar" class="sidebar">
     <header class="sidebar-header">
       <h1 id="site-title">World Atlas</h1>
-      <button id="close-sidebar" class="icon-btn mobile-only" aria-label="Close list">✕</button>
+      <button id="close-sidebar" class="icon-btn mobile-only" aria-label="Close menu">✕</button>
     </header>
 
     <div id="search-box" class="search-box">
       <input id="search" type="search" placeholder="Search the map…" aria-label="Search the map" disabled>
     </div>
-    <div id="filters" class="filters" aria-label="Filter by category"></div>
-    <p id="count" class="count"></p>
-    <ul id="poi-list" class="poi-list"></ul>
+    <section id="lists" class="lists-panel" aria-label="My lists"></section>
 
-    <footer class="sidebar-footer">
-      <button id="pick-btn" class="pick-btn" aria-pressed="false">📍 Pick coordinates</button>
-    </footer>
+    <footer id="lists-footer" class="sidebar-footer"></footer>
   </aside>
 
   <main class="stage">
     <div id="map" class="map" aria-label="Map"></div>
 
     <div class="map-controls">
-      <button id="open-sidebar" class="ctl-btn mobile-only" aria-label="Show list">☰</button>
+      <button id="open-sidebar" class="ctl-btn mobile-only" aria-label="Show my lists">☰</button>
       <div class="seg" role="group" aria-label="View">
         <button type="button" data-view="globe">Globe</button>
         <button type="button" data-view="map">Map</button>
@@ -39,11 +35,6 @@
     </div>
 
     <div id="notice" class="notice" role="status" hidden></div>
-
-    <article id="card" class="card" hidden>
-      <button id="card-close" class="icon-btn card-close" aria-label="Close">✕</button>
-      <div id="card-body"></div>
-    </article>
   </main>
 
   <script type="module" src="js/app.js"></script>
