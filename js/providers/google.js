@@ -1,6 +1,6 @@
 // Google Maps via the Maps JavaScript API — flat map (google.maps.Map)
 // and 3D globe (Map3DElement from the "maps3d" library).
-import { centerOf, safeUrl } from '../util.js';
+import { centerOf, boundsOf, safeUrl } from '../util.js';
 
 let googlePromise = null;
 let reportError = () => {};
@@ -1731,9 +1731,60 @@ function gatlasBlock() {
  * The bracketed [slots] are intentionally empty for now; they only reserve the space.
  * Built with DOM calls and textContent only, so place data can never inject HTML.
  */
-function buildPlaceCard(place, { maxPhotos = 3, onClose, yelpUrl = '', tripadvisorUrl = '' } = {}) {
+// Icons for the card's list buttons.
+const ICON_PATH = {
+  plus: '<path d="M12 4.5v15M4.5 12h15"/>',
+  check: '<path d="M4.5 12.5l5 5 10-11"/>',
+  star: `<polygon points="${STAR_POINTS}"/>`
+};
+function listIcon(kind, filled = false) {
+  const span = el('span', 'pp-ico');
+  span.innerHTML = `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="${filled ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="${kind === 'star' ? 1.7 : 2.2}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATH[kind]}</svg>`;
+  return span;
+}
+
+/**
+ * The + (save to a list) and star (Favorites) buttons. `lists` comes from the app: { snapshot(place), isSaved(id), isFavorite(id),
+ * toggleFavorite(snap), openPicker(anchor, snap), subscribe(fn) -> unsubscribe }. Both buttons follow the saved state live.
+ */
+function makeListButtons(place, lists) {
+  const snap = () => lists.snapshot(place);
+  const id = place.id || '';
+  const add = el('button', 'pp-act pp-add');
+  add.type = 'button';
+  add.addEventListener('click', ev => { ev.stopPropagation(); lists.openPicker(add, snap()); });
+  const star = el('button', 'pp-star');
+  star.type = 'button';
+  star.addEventListener('click', ev => {
+    ev.stopPropagation();
+    try { lists.toggleFavorite(snap()); } catch (err) { console.warn(err); }
+  });
+  const update = () => {
+    const saved = lists.isSaved(id), fav = lists.isFavorite(id);
+    add.replaceChildren(listIcon(saved ? 'check' : 'plus'));
+    add.classList.toggle('pp-act--on', saved);
+    add.setAttribute('aria-label', saved ? 'Saved: edit lists' : 'Save to a list');
+    add.title = saved ? 'Saved. Click to edit lists' : 'Save to a list';
+    star.replaceChildren(listIcon('star', fav));
+    star.classList.toggle('pp-star--on', fav);
+    star.setAttribute('aria-pressed', String(fav));
+    star.setAttribute('aria-label', fav ? 'Remove from Favorites' : 'Add to Favorites');
+    star.title = fav ? 'Remove from Favorites' : 'Add to Favorites';
+  };
+  update();
+  let attached = false;
+  const off = lists.subscribe(() => {
+    if (!add.isConnected) { if (attached) off(); return; }    // the card was closed: stop listening
+    attached = true;
+    update();
+  });
+  return { add, star };
+}
+
+function buildPlaceCard(place, { maxPhotos = 3, onClose, yelpUrl = '', tripadvisorUrl = '', lists = null } = {}) {
   const card = el('div', 'pp');
   card.addEventListener('click', ev => ev.stopPropagation());
+  const listBtns = lists && place.id ? makeListButtons(place, lists) : null;
 
   const closeBtn = onClose ? el('button', 'pp-close', '✕') : null;
   if (closeBtn) {
@@ -1789,7 +1840,9 @@ function buildPlaceCard(place, { maxPhotos = 3, onClose, yelpUrl = '', tripadvis
       next = arrow('pp-next', 'Next photo', '›', 1);
       box.append(dots);
     }
-    box.append(el('div', 'pp-slot pp-photo-actions'));            // reserved: add-to-list + share buttons
+    const actions = el('div', 'pp-photo-actions');                // the + button (a share button can join it later)
+    if (listBtns) actions.append(listBtns.add);
+    box.append(actions);
     show(0);
     card.append(box);
   } else {
@@ -1800,7 +1853,11 @@ function buildPlaceCard(place, { maxPhotos = 3, onClose, yelpUrl = '', tripadvis
   // ----- title, type, address -----
   const body = el('div', 'pp-body');
   const titleRow = el('div', 'pp-titlerow');
-  titleRow.append(el('h3', 'pp-name', place.displayName || 'Unnamed place'), el('div', 'pp-slot pp-slot--fav'));   // slot: favourite star
+  const favSlot = el('div', 'pp-slot pp-slot--fav');
+  if (listBtns) favSlot.append(listBtns.star);
+  titleRow.append(el('h3', 'pp-name', place.displayName || 'Unnamed place'));
+  if (listBtns && card.classList.contains('pp--nophoto')) { listBtns.add.classList.add('pp-act--inline'); titleRow.append(listBtns.add); }   // no photo to put the + on
+  titleRow.append(favSlot);
   body.append(titleRow);
 
   const kind = el('div', 'pp-kind');
@@ -1862,7 +1919,7 @@ export async function create(container, opts) {
 }
 
 /* ---------- Flat map ---------- */
-async function createFlat(container, maps, { points, config, dark: systemDark, style: styleOpt, onSelect, onMapClick, canInspectPlaces = () => true, onPlaceOpen }) {
+async function createFlat(container, maps, { points = [], config, dark: systemDark, style: styleOpt, onSelect, onMapClick, canInspectPlaces = () => true, onPlaceOpen, lists = null }) {
   const style = resolveStyle(config, styleOpt, systemDark);
   const dark = style.dark;
   const { Map } = await maps.importLibrary('maps');
@@ -1891,17 +1948,8 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
     if (searchPin) { searchPin.map = null; searchPin = null; }
   }
 
-  const byId = new globalThis.Map();
-  for (const p of points) {
-    const pin = new PinElement({ background: p.color, borderColor: '#ffffff', glyphColor: '#ffffff' });
-    const marker = new AdvancedMarkerElement({
-      position: { lat: p.lat, lng: p.lng },
-      title: p.name,
-      content: pin
-    });
-    marker.addEventListener('gmp-click', () => onSelect(p.id));
-    byId.set(p.id, marker);
-  }
+  // Saved places: one pin each (see setPins). A pin opens the same card as clicking that place on the map.
+  const pinMarkers = new globalThis.Map();     // placeId -> { marker, sig }
 
   // Clicking a Google place (a POI icon) opens our own popup above it, in place of Google's info window.
   const popupCfg = placePopupSettings(config);
@@ -1939,7 +1987,7 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
       const wrap = el('div', 'pp-wrap');
       const scale = popupScale(container);
       wrap.style.setProperty('--pp-scale', String(scale));
-      wrap.append(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, onClose: closePlacePopup, yelpUrl: popupCfg.yelpUrl, tripadvisorUrl: popupCfg.tripadvisorUrl }));
+      wrap.append(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, onClose: closePlacePopup, yelpUrl: popupCfg.yelpUrl, tripadvisorUrl: popupCfg.tripadvisorUrl, lists }));
       popup = new AdvancedMarkerElement({
         map, position: place.location, content: wrap, zIndex: 1000, title: place.displayName || ''
       });
@@ -1959,18 +2007,26 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
       if (popupCfg.enabled && canInspectPlaces()) { openPlacePopup(e.placeId); return; }
     }
     closePlacePopup();
-    if (e.latLng) onMapClick({ lat: e.latLng.lat(), lng: e.latLng.lng() });
+    if (e.latLng) onMapClick?.({ lat: e.latLng.lat(), lng: e.latLng.lng() });
   });
 
   return {
-    setVisible(ids) {
-      for (const [id, m] of byId) m.map = ids.has(id) ? map : null;
-    },
-    focus(id) {
-      const m = byId.get(id);
-      if (!m) return;
-      map.panTo(m.position);
-      if (map.getZoom() < 6) map.setZoom(6);
+    /** Shows exactly these saved places: [{ id (Google Place ID), name, lat, lng, color }]. Unchanged pins are left alone. */
+    setPins(pins) {
+      const next = new Set(pins.map(p => p.id));
+      for (const [id, e] of pinMarkers) if (!next.has(id)) { e.marker.map = null; pinMarkers.delete(id); }
+      for (const p of pins) {
+        const sig = `${p.color}|${p.lat}|${p.lng}|${p.name}`;
+        const cur = pinMarkers.get(p.id);
+        if (cur && cur.sig === sig) continue;
+        if (cur) cur.marker.map = null;
+        const marker = new AdvancedMarkerElement({
+          map, position: { lat: p.lat, lng: p.lng }, title: p.name,
+          content: new PinElement({ background: p.color, borderColor: '#ffffff', glyphColor: '#ffffff' })
+        });
+        marker.addEventListener('gmp-click', () => { if (canInspectPlaces() && popupCfg.enabled) openPlacePopup(p.id); });
+        pinMarkers.set(p.id, { marker, sig });
+      }
     },
     fitAll(pts) {
       if (pts.length > 1) {
@@ -2022,14 +2078,14 @@ async function createFlat(container, maps, { points, config, dark: systemDark, s
       clearSearchPin();
       closePlacePopup();
       document.removeEventListener('keydown', onKeyDown);
-      for (const m of byId.values()) m.map = null;
+      for (const e of pinMarkers.values()) e.marker.map = null;
       maps.event.clearInstanceListeners(map);
     }
   };
 }
 
 /* ---------- 3D globe ---------- */
-async function createGlobe(container, maps, { points, config, dark: systemDark, style: styleOpt, onSelect, onMapClick, canInspectPlaces = () => true, onPlaceOpen }) {
+async function createGlobe(container, maps, { points = [], config, dark: systemDark, style: styleOpt, onSelect, onMapClick, canInspectPlaces = () => true, onPlaceOpen, lists = null }) {
   const style = resolveStyle(config, styleOpt, systemDark);
   const dark = style.dark;
   const { Map3DElement, Marker3DInteractiveElement, Polyline3DElement, Polygon3DElement, PopoverElement } = await maps.importLibrary('maps3d');
@@ -2064,16 +2120,8 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
     searchPin = null;
   }
 
-  const byId = new Map();
-  for (const p of points) {
-    const marker = new Marker3DInteractiveElement({
-      position: { lat: p.lat, lng: p.lng },
-      title: p.name
-    });
-    marker.append(new PinElement({ background: p.color, borderColor: '#ffffff', glyphColor: '#ffffff' }));
-    marker.addEventListener('gmp-click', ev => { ev.stopPropagation?.(); onSelect(p.id); });
-    byId.set(p.id, { marker, p });
-  }
+  // Saved places: one pin each (see setPins). A pin opens the same card as clicking that place on the globe.
+  const pinMarkers = new globalThis.Map();     // placeId -> { marker, sig }
 
   // Clicking a Google place opens a popover over it with our card, in place of Google's default one.
   const popupCfg = placePopupSettings(config);
@@ -2302,7 +2350,7 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
       const wrap = el('div', 'pp-wrap');
       Object.assign(wrap.style, { position: 'absolute', left: '0', top: '0', marginBottom: '0',
         transform: `translate(-50%, calc(-100% - ${CARD_TAIL_H}px)) scale(${scale})` });
-      wrap.append(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, onClose: closePlacePopup, yelpUrl: popupCfg.yelpUrl, tripadvisorUrl: popupCfg.tripadvisorUrl }));
+      wrap.append(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, onClose: closePlacePopup, yelpUrl: popupCfg.yelpUrl, tripadvisorUrl: popupCfg.tripadvisorUrl, lists }));
       popover.replaceChildren(wrap);
       popover.positionAnchor = { lat: place.location.lat(), lng: place.location.lng(), altitude: 0 };
       popover.open = true;
@@ -2318,32 +2366,36 @@ async function createGlobe(container, maps, { points, config, dark: systemDark, 
       e.preventDefault?.();                                // no Google default popover
       if (popupCfg.enabled && PopoverElement && canInspectPlaces()) { openPlacePopup(e); return; }
     }
-    if (e.position) onMapClick({ lat: e.position.lat, lng: e.position.lng });
+    if (e.position) onMapClick?.({ lat: e.position.lat, lng: e.position.lng });
   });
 
   return {
-    setVisible(ids) {
-      for (const [id, { marker }] of byId) {
-        if (ids.has(id)) { if (!marker.isConnected) globe.append(marker); }
-        else marker.remove();
+    /** Shows exactly these saved places: [{ id (Google Place ID), name, lat, lng, color }]. Unchanged pins are left alone. */
+    setPins(pins) {
+      const next = new Set(pins.map(p => p.id));
+      for (const [id, e] of pinMarkers) if (!next.has(id)) { e.marker.remove(); pinMarkers.delete(id); }
+      for (const p of pins) {
+        const sig = `${p.color}|${p.lat}|${p.lng}|${p.name}`;
+        const cur = pinMarkers.get(p.id);
+        if (cur && cur.sig === sig) continue;
+        cur?.marker.remove();
+        const marker = new Marker3DInteractiveElement({ position: { lat: p.lat, lng: p.lng }, title: p.name });
+        marker.append(new PinElement({ background: p.color, borderColor: '#ffffff', glyphColor: '#ffffff' }));
+        marker.addEventListener('gmp-click', ev => {
+          ev.stopPropagation?.();
+          if (canInspectPlaces() && popupCfg.enabled && PopoverElement) openPlacePopup({ placeId: p.id });
+        });
+        globe.append(marker);
+        pinMarkers.set(p.id, { marker, sig });
       }
     },
-    focus(id) {
-      const entry = byId.get(id);
-      if (!entry) return;
-      globe.flyCameraTo({
-        endCamera: {
-          center: { lat: entry.p.lat, lng: entry.p.lng, altitude: 0 },
-          range: 250000, tilt: 45, heading: 0
-        },
-        durationMillis: 2500
-      });
-    },
-    fitAll(pts) {
+    /** Frames the given places ({lat, lng}); with none, the whole globe. `animate` flies there instead of jumping. */
+    fitAll(pts, { animate = false } = {}) {
       const c = centerOf(pts);
+      const range = pts.length ? Math.min(20000000, Math.max(150000, rangeForViewport(boundsOf(pts)) * 1.3)) : 20000000;
       globe.flyCameraTo({
-        endCamera: { center: { lat: c.lat, lng: c.lng, altitude: 0 }, range: 20000000, tilt: 0, heading: 0 },
-        durationMillis: 1
+        endCamera: { center: { lat: c.lat, lng: c.lng, altitude: 0 }, range, tilt: 0, heading: 0 },
+        durationMillis: animate ? 1800 : 1
       });
     },
     flyTo(place) {
