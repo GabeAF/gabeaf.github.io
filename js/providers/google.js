@@ -1753,6 +1753,10 @@ function makeListButtons(place, lists) {
   const add = el('button', 'pp-act pp-add');
   add.type = 'button';
   add.addEventListener('click', ev => { ev.stopPropagation(); lists.openPicker(add, snap()); });
+  const marks = el('button', 'pp-marks');                   // the ribbons: the lists this place is in (click to edit them)
+  marks.type = 'button';
+  marks.addEventListener('click', ev => { ev.stopPropagation(); lists.openPicker(add, snap()); });
+  const notes = makeNotes(place, lists);
   const star = el('button', 'pp-star');
   star.type = 'button';
   star.addEventListener('click', ev => {
@@ -1770,6 +1774,17 @@ function makeListButtons(place, lists) {
     star.setAttribute('aria-pressed', String(fav));
     star.setAttribute('aria-label', fav ? 'Remove from Favorites' : 'Add to Favorites');
     star.title = fav ? 'Remove from Favorites' : 'Add to Favorites';
+    // ribbons
+    const b = lists.bookmarks(id);
+    marks.hidden = !b.total;
+    marks.closest('.pp--nophoto')?.classList.toggle('pp--marked', b.total > 0);
+    if (b.total) {
+      const names = b.shown.map(x => x.name);
+      marks.replaceChildren(...b.shown.map(x => ribbonEl(x.color, x.name)), ...(b.more ? [el('span', 'pp-more', `+${b.more}`)] : []));
+      marks.title = `Saved in: ${names.join(', ')}${b.more ? ` and ${b.more} more` : ''}`;
+      marks.setAttribute('aria-label', `Saved in ${b.total} list${b.total === 1 ? '' : 's'}. Click to edit.`);
+    }
+    notes.update(saved);
   };
   update();
   let attached = false;
@@ -1778,7 +1793,156 @@ function makeListButtons(place, lists) {
     attached = true;
     update();
   });
-  return { add, star };
+  return { add, star, marks, notes: notes.root, refresh: update };
+}
+
+/* ---------- Ribbons (which lists a place is in) ---------- */
+// A fill in the list's colour with a slightly lighter outline; it hangs from the top edge of the photo, so the top is left open.
+function lighten(hex, t = 0.42) {
+  const n = parseInt(hex.slice(1), 16);
+  return 'rgb(' + [n >> 16 & 255, n >> 8 & 255, n & 255].map(v => Math.round(v + (255 - v) * t)).join(',') + ')';
+}
+function ribbonEl(color, label) {
+  const c = /^#[0-9a-f]{6}$/i.test(color) ? color : '#4363d8';
+  const span = el('span', 'pp-ribbon');
+  span.title = label;
+  span.innerHTML = `<svg viewBox="0 0 26 40" width="26" height="40" aria-hidden="true"><path d="M1.5 0V38.2L13 29.5L24.5 38.2V0" fill="${c}" stroke="${lighten(c)}" stroke-width="2" stroke-linejoin="round"/></svg>`;
+  return span;
+}
+
+/* ---------- Links on a place ("Source(s)"): the platform's logo with a small @ (account) or → (post) badge ---------- */
+const SOURCE_LOGO = {
+  instagram: new URL('../../img/instagram_icon.svg', import.meta.url).href,   // optional: drawn inline when this file is not in the repo
+  tiktok: new URL('../../img/tiktok_icon.svg', import.meta.url).href,
+  youtube: new URL('../../img/youtube_icon.svg', import.meta.url).href,
+  facebook: new URL('../../img/facebook_icon.svg', import.meta.url).href,
+  twitter: new URL('../../img/twitter_icon.svg', import.meta.url).href,
+  reddit: new URL('../../img/reddit_icon.svg', import.meta.url).href,
+  bluesky: new URL('../../img/bluesky_icon.svg', import.meta.url).href
+};
+const SOURCE_NAME = { instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube', facebook: 'Facebook', twitter: 'X', reddit: 'Reddit', bluesky: 'Bluesky', link: 'Link' };
+let instagramFileMissing = false;
+let svgSeq = 0;
+function inlineLogo(platform) {
+  const span = el('span', 'pp-src-svg');
+  if (platform === 'instagram') {
+    const g = `ig${++svgSeq}`;
+    span.innerHTML = `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><defs><radialGradient id="${g}" cx="0.3" cy="1.05" r="1.2"><stop offset="0" stop-color="#fdd835"/><stop offset="0.28" stop-color="#fb8c00"/><stop offset="0.52" stop-color="#e91e63"/><stop offset="0.8" stop-color="#9c27b0"/><stop offset="1" stop-color="#5b51d8"/></radialGradient></defs><rect x="1" y="1" width="22" height="22" rx="6.2" fill="url(#${g})"/><rect x="5.1" y="5.1" width="13.8" height="13.8" rx="4.2" fill="none" stroke="#fff" stroke-width="1.9"/><circle cx="12" cy="12" r="3.3" fill="none" stroke="#fff" stroke-width="1.9"/><circle cx="16.4" cy="7.6" r="1.15" fill="#fff"/></svg>`;
+  } else {      // any other web link: a chain
+    span.innerHTML = '<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#5f6368"/><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a3.5 3.5 0 0 0 5 0l2.4-2.4a3.5 3.5 0 0 0-5-5l-.9.9"/><path d="M14 10a3.5 3.5 0 0 0-5 0l-2.4 2.4a3.5 3.5 0 0 0 5 5l.9-.9"/></g></svg>';
+  }
+  return span;
+}
+function sourceLogo(platform) {
+  const holder = el('span', 'pp-src-logo');
+  const url = SOURCE_LOGO[platform];
+  if (!url || (platform === 'instagram' && instagramFileMissing)) { holder.append(inlineLogo(platform)); return holder; }
+  const img = el('img');
+  img.alt = '';
+  img.src = url;
+  img.addEventListener('error', () => { if (platform === 'instagram') instagramFileMissing = true; holder.replaceChildren(inlineLogo(platform)); });
+  holder.append(img);
+  return holder;
+}
+function sourceBadge(kind) {
+  const b = el('span', `pp-src-badge pp-src-badge--${kind}`);
+  if (kind === 'account') b.textContent = '@';
+  else b.innerHTML = '<svg viewBox="0 0 16 16" width="100%" height="100%" aria-hidden="true"><path d="M3.2 8h9M8.6 4l4 4-4 4" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  return b;
+}
+function sourceChip(src, onRemove) {
+  const wrap = el('span', 'pp-src');
+  const a = el('a', 'pp-src-link');
+  if (safeUrl(src.url)) { a.href = src.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+  const what = src.kind === 'account' ? 'account' : src.kind === 'post' ? 'post' : 'link';
+  const name = SOURCE_NAME[src.platform] || 'Link';
+  a.title = `${name} ${what}: ${src.url.replace(/^https:\/\/(www\.)?/, '')}`;
+  a.setAttribute('aria-label', `${name} ${what}`);
+  a.append(sourceLogo(src.platform));
+  if (src.kind !== 'link') a.append(sourceBadge(src.kind));
+  const x = el('button', 'pp-src-x', '×');
+  x.type = 'button';
+  x.setAttribute('aria-label', `Remove this ${name} ${what}`);
+  x.title = 'Remove';
+  x.addEventListener('click', ev => { ev.stopPropagation(); onRemove(); });
+  wrap.append(a, x);
+  return wrap;
+}
+
+/** The "Note" and "Source(s)" rows. Only shown while the place is saved in at least one list. */
+function makeNotes(place, lists) {
+  const id = place.id;
+  const root = el('div', 'pp-notes');
+  root.hidden = true;
+  // Typing here must not drive the map underneath (arrow keys, + and -, dragging).
+  for (const t of ['keydown', 'keyup', 'keypress']) root.addEventListener(t, ev => { if (ev.key !== 'Escape') ev.stopPropagation(); });
+  for (const t of ['pointerdown', 'mousedown', 'touchstart', 'dblclick', 'wheel']) root.addEventListener(t, ev => ev.stopPropagation(), { passive: true });
+
+  const row = (label, field) => { const r = el('div', 'pp-nrow'); r.append(el('div', 'pp-nlabel', label), field); return r; };
+
+  // ----- note -----
+  const note = el('textarea', 'pp-ninput');
+  note.rows = 1; note.maxLength = 500; note.spellcheck = true;
+  note.placeholder = 'What do you think of this place?';
+  note.setAttribute('aria-label', 'Your note about this place');
+  const grow = () => { note.style.height = 'auto'; if (note.scrollHeight) note.style.height = note.scrollHeight + 'px'; };    // (0 while the card is not on the page yet)
+  let noteTimer = 0;
+  const saveNote = () => { clearTimeout(noteTimer); try { lists.setNote(id, note.value); } catch (err) { console.warn(err); } };
+  note.addEventListener('input', () => { grow(); clearTimeout(noteTimer); noteTimer = setTimeout(saveNote, 500); });
+  note.addEventListener('blur', saveNote);
+  note.addEventListener('keydown', ev => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); note.blur(); } });
+
+  // ----- sources -----
+  const srcs = el('div', 'pp-srcs');
+  const input = el('input', 'pp-sinput');
+  input.type = 'text'; input.inputMode = 'url'; input.autocomplete = 'off'; input.spellcheck = false; input.autocapitalize = 'off';
+  input.placeholder = 'Link a social media post/account';
+  input.setAttribute('aria-label', 'Link a social media post or account');
+  const addBtn = el('button', 'pp-sadd', '+');
+  addBtn.type = 'button'; addBtn.title = 'Add another link'; addBtn.setAttribute('aria-label', 'Add another link');
+  const err = el('div', 'pp-serr'); err.hidden = true; err.setAttribute('role', 'alert');
+  const field = el('div', 'pp-sfield');
+  field.append(srcs, err);
+  let adding = false, sig = null;
+  const showErr = msg => { err.textContent = msg || ''; err.hidden = !msg; input.classList.toggle('pp-bad', Boolean(msg)); };
+  const renderSources = (force = false) => {
+    const cur = lists.getSources(id);
+    const key = JSON.stringify(cur) + '|' + adding;
+    if (!force && key === sig) return;
+    sig = key;
+    const kids = cur.map(src => sourceChip(src, () => { try { lists.removeSource(id, src.url); } catch (e) { console.warn(e); } }));
+    if (!cur.length || adding) kids.push(input);
+    else if (cur.length < 8) kids.push(addBtn);
+    srcs.replaceChildren(...kids);
+  };
+  const commit = () => {
+    const v = input.value.trim();
+    if (!v) { showErr(''); if (adding) { adding = false; renderSources(); } return; }
+    try { lists.addSource(id, v); input.value = ''; showErr(''); adding = false; renderSources(); }
+    catch (e) { showErr(e.message || 'That link could not be added.'); }
+  };
+  input.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter') { ev.preventDefault(); commit(); }
+    else if (ev.key === 'Escape' && lists.getSources(id).length) { ev.stopPropagation(); input.value = ''; showErr(''); adding = false; renderSources(); }
+  });
+  input.addEventListener('input', () => showErr(''));
+  input.addEventListener('paste', () => setTimeout(commit, 0));
+  input.addEventListener('blur', () => { if (input.value.trim()) commit(); else if (adding) { adding = false; renderSources(); } });
+  addBtn.addEventListener('click', () => { adding = true; renderSources(true); input.focus(); });
+
+  root.append(row('Note', note), row('Source(s)', field));
+  return {
+    root,
+    /** Called whenever the saved state changes. */
+    update(saved) {
+      const wasHidden = root.hidden;
+      root.hidden = !saved;
+      if (!saved) return;
+      if (document.activeElement !== note) note.value = lists.getNote(id);
+      renderSources();
+      if (wasHidden || document.activeElement !== note) grow();
+    }
+  };
 }
 
 function buildPlaceCard(place, { maxPhotos = 3, onClose, yelpUrl = '', tripadvisorUrl = '', lists = null } = {}) {
@@ -1843,11 +2007,13 @@ function buildPlaceCard(place, { maxPhotos = 3, onClose, yelpUrl = '', tripadvis
     const actions = el('div', 'pp-photo-actions');                // the + button (a share button can join it later)
     if (listBtns) actions.append(listBtns.add);
     box.append(actions);
+    if (listBtns) box.append(listBtns.marks);
     show(0);
     card.append(box);
   } else {
     card.classList.add('pp--nophoto');
     if (closeBtn) card.append(closeBtn);
+    if (listBtns) card.append(listBtns.marks);
   }
 
   // ----- title, type, address -----
@@ -1869,6 +2035,7 @@ function buildPlaceCard(place, { maxPhotos = 3, onClose, yelpUrl = '', tripadvis
   if (kind.childNodes.length) body.append(kind);
   if (place.formattedAddress) body.append(el('div', 'pp-address', place.formattedAddress));
   body.append(el('hr', 'pp-rule'));
+  if (listBtns) body.append(listBtns.notes);           // Note and Source(s): only while the place is saved
 
   // ----- ratings -----
   const ratings = el('div', 'pp-ratings');
@@ -1908,6 +2075,7 @@ function buildPlaceCard(place, { maxPhotos = 3, onClose, yelpUrl = '', tripadvis
   if (links.childElementCount) body.append(links);
 
   card.append(body);
+  if (listBtns) requestAnimationFrame(listBtns.refresh);       // once the card is on the page, so the note box can be sized
   return card;
 }
 
