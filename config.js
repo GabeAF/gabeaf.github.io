@@ -15,9 +15,9 @@ window.ATLAS_CONFIG = {
   // With a Worker URL they are ALSO backed up online (see worker/lists-worker.js and worker/lists-schema.sql), under a random
   // code that stays on the device; no account needed. Leave workerUrl '' to keep lists on the device only.
   lists: {
-    workerUrl: '',        // e.g. 'https://gatlas-lists.gabeaf.workers.dev'
-    maxLists: 50,         // most lists one person can have (Favorites included)
-    maxPlaces: 2000       // most saved places one person can have
+    workerUrl: 'https://gatlas-lists.gabeaf.workers.dev',        // e.g. 'https://gatlas-lists.gabeaf.workers.dev'
+    maxLists: 100,         // most lists one person can have (Favorites included)
+    maxPlaces: 5000       // most saved places one person can have
   },
 
   // Google Maps (Maps JavaScript API). Flat map and 3D globe.
