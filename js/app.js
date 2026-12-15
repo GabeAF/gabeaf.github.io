@@ -94,6 +94,13 @@ const listsApi = {
     catch (err) { notice(err.message || String(err), { error: true }); return null; }
   },
   openPicker: (anchor, snap) => ui.openPicker(anchor, snap),
+  // the ribbons, note and links shown on the card (note and links belong to the place, whichever lists it is in)
+  bookmarks: id => store.bookmarks(id),
+  getNote: id => store.getNote(id),
+  setNote: (id, text) => store.setPlaceNote(id, text),
+  getSources: id => store.getSources(id),
+  addSource: (id, url) => store.addSource(id, url),       // throws a readable message if the link is not usable
+  removeSource: (id, url) => store.removeSource(id, url),
   subscribe: fn => store.on('change', fn)
 };
 
