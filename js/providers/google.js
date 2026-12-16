@@ -1946,6 +1946,9 @@ function makeNotes(place, lists) {
   };
 }
 
+// Globe only: for this long after the card is clicked or given focus, a close by Google's popover is undone (see the guard in openPlacePopup).
+const CARD_TOUCH_GRACE_MS = 800;
+
 function buildPlaceCard(place, { maxPhotos = 3, onClose, yelpUrl = '', tripadvisorUrl = '', lists = null } = {}) {
   const card = el('div', 'pp');
   card.addEventListener('click', ev => ev.stopPropagation());
@@ -2080,7 +2083,7 @@ function buildPlaceCard(place, { maxPhotos = 3, onClose, yelpUrl = '', tripadvis
   if (listBtns) shell.append(listBtns.marks);
   if (card.classList.contains('pp--nophoto')) shell.classList.add('pp-shell--nophoto');
   // Nothing done on the card may reach the map underneath: Google would take a click or press on it for a click on the map and close the card.
-  for (const t of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'dblclick', 'contextmenu', 'wheel']) shell.addEventListener(t, ev => ev.stopPropagation(), { passive: true });
+  for (const t of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'dblclick', 'contextmenu']) shell.addEventListener(t, ev => ev.stopPropagation(), { passive: true });
   shell.addEventListener('click', ev => ev.stopPropagation());
   if (listBtns) requestAnimationFrame(listBtns.refresh);       // once the card is on the page, so the note box can be sized
   return shell;
@@ -2197,6 +2200,7 @@ async function createFlat(container, maps, { points = [], config, dark: systemDa
         if (cur) cur.marker.map = null;
         const marker = new AdvancedMarkerElement({
           map, position: { lat: p.lat, lng: p.lng }, title: p.name,
+          gmpClickable: true,          // without this the marker never sends gmp-click, so clicking a saved pin did nothing
           content: new PinElement({ background: p.color, borderColor: '#ffffff', glyphColor: '#ffffff' })
         });
         marker.addEventListener('gmp-click', () => { if (canInspectPlaces() && popupCfg.enabled) openPlacePopup(p.id); });
@@ -2303,8 +2307,10 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
   let popover = null;
   let popupSeq = 0;
 
+  let wantOpen = false;      // true while a card is meant to be showing (set false by OUR closing, so Google's own can be told apart)
   function closePlacePopup() {
     popupSeq++;
+    wantOpen = false;
     if (popover) popover.open = false;
   }
 
@@ -2514,6 +2520,18 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
         // Google lifts its box 12 px above the anchor to make room for its own tail; our card places its own tail tip instead.
         popover.style.setProperty('--gmp-popover-pixel-offset-y', '12px');
         popover.addEventListener('wheel', onCardWheel, { capture: true, passive: false });   // scrolling over the card zooms the globe
+        // Google closes its popover when it thinks the click was "outside". A click or focus on OUR card (the text boxes) counts as outside
+        // for it, so a close that arrives right after the card was touched is undone.
+        let guardTimer = 0;
+        const guard = () => {
+          clearInterval(guardTimer);
+          const until = performance.now() + CARD_TOUCH_GRACE_MS + 400;
+          guardTimer = setInterval(() => {
+            if (performance.now() > until || !wantOpen) { clearInterval(guardTimer); return; }
+            if (!popover.open) { console.info('[atlas] card: Google closed it right after the card was used; reopening'); popover.open = true; }
+          }, 40);
+        };
+        for (const t of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'touchstart', 'touchend', 'focusin']) popover.addEventListener(t, guard, true);
         globe.append(popover);
       }
       onPlaceOpen?.();
@@ -2528,6 +2546,7 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
       wrap.append(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, onClose: closePlacePopup, yelpUrl: popupCfg.yelpUrl, tripadvisorUrl: popupCfg.tripadvisorUrl, lists }));
       popover.replaceChildren(wrap);
       popover.positionAnchor = { lat: place.location.lat(), lng: place.location.lng(), altitude: 0 };
+      wantOpen = true;
       popover.open = true;
       stopCardZoom();                                       // a wheel zoom in progress must not fight the camera flight below
       if (pan) panGlobeToCard(place.location.lat(), place.location.lng(), wrap, scale, seq);
