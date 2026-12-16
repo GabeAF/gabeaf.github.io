@@ -6,7 +6,7 @@
  * domain (see README.md), not by hiding it.
  */
 window.ATLAS_CONFIG = {
-  title: 'World Atlas',
+  title: 'The GATLAS',
 
   // Which view to open in: 'globe' (3D sphere) | 'map' (flat)
   defaultView: 'map',
