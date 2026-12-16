@@ -491,6 +491,10 @@ body.paper .stage::before {
   .lm-scrim--dim { align-items: flex-end; padding: 0; }
   .lm-scrim--dim .lm-panel { width: 100%; max-height: 86vh; border-radius: 16px 16px 0 0; padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
   .lm-rows { max-height: 34vh; }
+  /* Note / Source(s) on a phone: the labels are 2pt bigger (and the label column wide enough that "Source(s)" stays on one line);
+     the prompts in the empty boxes are 2pt smaller so they do not wrap or get cut off. */
+  .pp-nlabel { flex-basis: 94px; font-size: calc(0.85rem + 2pt); }
+  .pp-ninput:placeholder-shown, .pp-sinput:placeholder-shown { font-size: calc(0.85rem - 2pt); }
 }
 /* Controls hidden through the `hidden` attribute. */
 .seg[hidden] { display: none; }
@@ -499,4 +503,8 @@ body.paper .stage::before {
    boxes are therefore 16px in every state, the Note / Source(s) boxes of the place card (also while empty) and the sidebar's inputs. */
 @supports (-webkit-touch-callout: none) {
   .pp-ninput, .pp-sinput, .pp-ninput:placeholder-shown, .pp-sinput:placeholder-shown, .lm-input, #search { font-size: 16px; }
+  /* The box itself must stay 16px (that is what stops the zoom), so on a phone the empty prompt is made 2pt smaller through ::placeholder instead. */
+  @media (max-width: 700px) {
+    .pp-ninput::placeholder, .pp-sinput::placeholder { font-size: calc(16px - 2pt); }
+  }
 }
