@@ -1797,6 +1797,22 @@ function makeListButtons(place, lists) {
   return { add, star, marks, notes: notes.root, refresh: update };
 }
 
+/* ---------- Saved-place pins on the map ---------- */
+// A white pin dot normally; a place whose pin is the gold Favorites one gets the same white star as the Favorites ribbon instead.
+function savedPinOptions(p) {
+  const opts = { background: p.color, borderColor: '#ffffff', glyphColor: '#ffffff' };
+  if (p.favorite) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', '15'); svg.setAttribute('height', '15');
+    const star = document.createElementNS(ns, 'polygon');
+    star.setAttribute('points', STAR_POINTS); star.setAttribute('fill', '#ffffff');
+    svg.append(star);
+    opts.glyph = svg;
+  }
+  return opts;
+}
+
 /* ---------- Ribbons (which lists a place is in) ---------- */
 // A fill in the list's colour with a slightly lighter outline; it hangs from the top edge of the photo, so the top is left open.
 function lighten(hex, t = 0.42) {
@@ -2209,14 +2225,14 @@ async function createFlat(container, maps, { points = [], config, dark: systemDa
       const next = new Set(pins.map(p => p.id));
       for (const [id, e] of pinMarkers) if (!next.has(id)) { e.marker.map = null; pinMarkers.delete(id); }
       for (const p of pins) {
-        const sig = `${p.color}|${p.lat}|${p.lng}|${p.name}`;
+        const sig = `${p.color}|${p.lat}|${p.lng}|${p.name}|${p.favorite ? 1 : 0}`;
         const cur = pinMarkers.get(p.id);
         if (cur && cur.sig === sig) continue;
         if (cur) cur.marker.map = null;
         const marker = new AdvancedMarkerElement({
           map, position: { lat: p.lat, lng: p.lng }, title: p.name,
           gmpClickable: true,          // without this the marker never sends gmp-click, so clicking a saved pin did nothing
-          content: new PinElement({ background: p.color, borderColor: '#ffffff', glyphColor: '#ffffff' })
+          content: new PinElement(savedPinOptions(p))
         });
         marker.addEventListener('gmp-click', () => { if (canInspectPlaces() && popupCfg.enabled) openPlacePopup(p.id); });
         pinMarkers.set(p.id, { marker, sig });
@@ -2584,12 +2600,12 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
       const next = new Set(pins.map(p => p.id));
       for (const [id, e] of pinMarkers) if (!next.has(id)) { e.marker.remove(); pinMarkers.delete(id); }
       for (const p of pins) {
-        const sig = `${p.color}|${p.lat}|${p.lng}|${p.name}`;
+        const sig = `${p.color}|${p.lat}|${p.lng}|${p.name}|${p.favorite ? 1 : 0}`;
         const cur = pinMarkers.get(p.id);
         if (cur && cur.sig === sig) continue;
         cur?.marker.remove();
         const marker = new Marker3DInteractiveElement({ position: { lat: p.lat, lng: p.lng }, title: p.name });
-        marker.append(new PinElement({ background: p.color, borderColor: '#ffffff', glyphColor: '#ffffff' }));
+        marker.append(new PinElement(savedPinOptions(p)));
         marker.addEventListener('gmp-click', ev => {
           ev.stopPropagation?.();
           if (canInspectPlaces() && popupCfg.enabled && PopoverElement) openPlacePopup({ placeId: p.id });
