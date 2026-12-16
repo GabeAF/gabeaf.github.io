@@ -1799,9 +1799,11 @@ function makeListButtons(place, lists) {
 
 /* ---------- Saved-place pins on the map ---------- */
 // A white pin dot normally; a place whose pin is the gold Favorites one gets the same white star as the Favorites ribbon instead.
-function savedPinOptions(p) {
+function savedPinOptions(p, forGlobe = false) {
   const opts = { background: p.color, borderColor: '#ffffff', glyphColor: '#ffffff' };
-  if (p.favorite) {
+  if (p.favorite && forGlobe) {
+    opts.glyphText = '\u2605';      // 3D markers draw text glyphs only (Google's `glyphText`); an SVG element glyph is not drawn there
+  } else if (p.favorite) {
     const ns = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(ns, 'svg');
     svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', '15'); svg.setAttribute('height', '15');
@@ -1855,11 +1857,26 @@ function clusterColor(pins) {
   return best?.color || pins[0]?.color || '#4363d8';
 }
 
-function clusterPinOptions(count, color) {
+function clusterPinOptions(count, color, forGlobe = false) {
+  if (forGlobe) {                                                  // 3D markers: text only (`glyphText`), so no bold/size control
+    return { background: color, borderColor: '#ffffff', glyphColor: '#ffffff', glyphText: count > 99 ? '99+' : String(count), scale: CLUSTER_PIN_SCALE };
+  }
   const label = document.createElement('span');                  // an element (not a plain string) so it can be bold
   label.textContent = count > 99 ? '99+' : String(count);
   label.style.cssText = `font-weight:700;color:#ffffff;line-height:1;font-size:${count > 99 ? CLUSTER_FONT_PX_WIDE : CLUSTER_FONT_PX}px;${count > 99 ? 'letter-spacing:-0.5px;' : ''}`;
   return { background: color, borderColor: '#ffffff', glyphColor: '#ffffff', glyph: label, scale: CLUSTER_PIN_SCALE };
+}
+
+/** A PinElement for the 3D globe. Google documents `glyphText` for 3D markers; if this Maps version ignores it, fall back to `glyph`. */
+let glyphTextReported = false;
+function globePin(PinElement, opts) {
+  const pin = new PinElement(opts);
+  if (opts.glyphText != null) {
+    const ok = pin.glyphText === opts.glyphText;
+    if (!ok) { try { pin.glyph = opts.glyphText; } catch (e) { console.warn('[atlas] globe pin glyph', e); } }
+    if (!glyphTextReported) { glyphTextReported = true; console.info('[atlas] globe pin glyphText supported:', ok, 'maps version:', globalThis.google?.maps?.version); }
+  }
+  return pin;
 }
 
 /** Mean position of lat/lng points, via unit vectors so it behaves across the antimeridian and near the poles. */
@@ -2483,7 +2500,7 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
   // so a re-attached marker can never lose its custom glyph (the Favorites star).
   function makeSingle(p) {
     const marker = new Marker3DInteractiveElement({ position: { lat: p.lat, lng: p.lng }, title: p.name });
-    marker.append(new PinElement(savedPinOptions(p)));
+    marker.append(globePin(PinElement, savedPinOptions(p, true)));
     marker.addEventListener('gmp-click', ev => {
       ev.stopPropagation?.();
       if (canInspectPlaces() && popupCfg.enabled && PopoverElement) openPlacePopup({ placeId: p.id });
@@ -2522,7 +2539,7 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
     for (const [key, w] of wanted) {
       if (clusterMarkers.has(key)) continue;
       const marker = new Marker3DInteractiveElement({ position: { lat: w.centre.lat, lng: w.centre.lng }, title: `${w.members.length} saved places` });
-      marker.append(new PinElement(clusterPinOptions(w.members.length, clusterColor(w.members))));
+      marker.append(globePin(PinElement, clusterPinOptions(w.members.length, clusterColor(w.members), true)));
       marker.addEventListener('gmp-click', ev => { ev.stopPropagation?.(); zoomToCluster(w.members, w.centre); });
       globe.append(marker);
       clusterMarkers.set(key, marker);
