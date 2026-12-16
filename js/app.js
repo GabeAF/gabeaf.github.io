@@ -8,7 +8,7 @@ import { createListsUI } from './lists-ui.js';
 const configProblem = await loadConfig();
 const userCfg = window.ATLAS_CONFIG || {};
 const cfg = {
-  title: 'World Atlas',
+  title: 'The GATLAS',
   defaultView: 'globe',
   ...userCfg,
   google: { ...(userCfg.google || {}) },
