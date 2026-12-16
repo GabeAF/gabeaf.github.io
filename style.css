@@ -333,7 +333,7 @@ body.paper .stage::before {
 /* ---------- Place card: ribbons (the lists a place is in), Note and Source(s) ---------- */
 /* Ribbons hang from the top edge of the photo, top right: up to three, then "+N". See ListStore.bookmarks for the order. */
 .pp-shell { position: relative; }
-.pp-marks { position: absolute; z-index: 3; top: -7px; right: 14px; display: flex; align-items: flex-start; gap: 5px; margin: 0; padding: 0; border: none; background: none; color: #fff; cursor: pointer; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.4)); }
+.pp-marks { position: absolute; z-index: 3; top: -2px; right: 14px; display: flex; align-items: flex-start; gap: 5px; margin: 0; padding: 0; border: none; background: none; color: #fff; cursor: pointer; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.4)); }
 .pp-marks[hidden] { display: none; }
 .pp-marks:focus-visible { outline: 2px solid #fff; outline-offset: 3px; border-radius: 4px; }
 .pp-ribbon { display: block; width: 26px; height: 40px; line-height: 0; }
