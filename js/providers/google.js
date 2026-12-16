@@ -2838,7 +2838,11 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
       });
       if (seq !== popupSeq || !place.location) return;
       if (!popover) {
-        popover = new PopoverElement({ open: false, altitudeMode: 'CLAMP_TO_GROUND' });
+        // lightDismissDisabled: Google must NOT close the card on its own (outside click, focus change, Esc). The Save-to picker opens over the
+        // page and takes focus, which Google counted as "outside" and closed the card; the guard below then reopened it, and every reopen makes
+        // Google glide the camera back onto the pin. We close it ourselves instead (x button, Esc, a click on empty globe, another place).
+        popover = new PopoverElement({ open: false, altitudeMode: 'CLAMP_TO_GROUND', lightDismissDisabled: true });
+        try { popover.lightDismissDisabled = true; } catch { /* older Maps version: the guard below still covers it */ }
         // Google draws its bubble (white box, shadow, tail) from the element's own background / radius / shadow / padding, and its
         // tail copies the background colour. Clearing those leaves only our card, which brings its own rounded shape, tail and shadow.
         Object.assign(popover.style, { background: 'transparent', boxShadow: 'none', borderRadius: '0', padding: '0' });
@@ -2880,7 +2884,12 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
     }
   }
 
+  // Esc closes the card (Google no longer does; see lightDismissDisabled). The Save-to picker stops its own Esc before it gets here.
+  const onGlobeKey = ev => { if (ev.key === 'Escape' && wantOpen) closePlacePopup(); };
+  document.addEventListener('keydown', onGlobeKey);
+
   globe.addEventListener('gmp-click', e => {
+    if (!e.placeId && wantOpen) closePlacePopup();         // a click on empty globe closes the card (pins and places handle their own clicks)
     if (e.placeId) {
       e.preventDefault?.();                                // no Google default popover
       if (popupCfg.enabled && PopoverElement && canInspectPlaces()) { openPlacePopup(e); return; }
@@ -2963,6 +2972,7 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
       clearSearchPin();
       stopCardZoom();
       popupSeq++;
+      document.removeEventListener('keydown', onGlobeKey);
       popover?.remove();
       globe.remove();
     }
