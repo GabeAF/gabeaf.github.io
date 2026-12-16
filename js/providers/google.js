@@ -1819,6 +1819,8 @@ function savedPinOptions(p) {
 // config.js (optional): google: { pinCluster: { enabled: true, distancePx: 44 } }
 const CLUSTER_DEFAULT_PX = 44;
 const CLUSTER_PIN_SCALE = 1.3;
+const CLUSTER_FONT_PX = 16;        // size of the count in the pin (1-2 digits); raise it to make the number bigger
+const CLUSTER_FONT_PX_WIDE = 12;   // size of "99+"
 function clusterSettings(config) {
   const c = config?.google?.pinCluster || {};
   const px = Number(c.distancePx);
@@ -1856,7 +1858,7 @@ function clusterColor(pins) {
 function clusterPinOptions(count, color) {
   const label = document.createElement('span');                  // an element (not a plain string) so it can be bold
   label.textContent = count > 99 ? '99+' : String(count);
-  label.style.cssText = `font-weight:700;color:#ffffff;line-height:1;${count > 99 ? 'font-size:11px;letter-spacing:-0.5px;' : ''}`;
+  label.style.cssText = `font-weight:700;color:#ffffff;line-height:1;font-size:${count > 99 ? CLUSTER_FONT_PX_WIDE : CLUSTER_FONT_PX}px;${count > 99 ? 'letter-spacing:-0.5px;' : ''}`;
   return { background: color, borderColor: '#ffffff', glyphColor: '#ffffff', glyph: label, scale: CLUSTER_PIN_SCALE };
 }
 
