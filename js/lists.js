@@ -288,15 +288,17 @@ export class ListStore {
     this._changed(false);
   }
 
-  /** One map pin per saved place in a visible list; its colour is that of the first visible list (in display order) that holds it. */
+  /** One map pin per saved place in a visible list; its colour is that of the first visible list (in display order) that holds it.
+ *  `lists` = every visible list holding it ({ id, color, rank }); the map uses it to colour a group of close pins. */
   pins() {
     const seen = new Map();
-    for (const list of this.getLists()) {
+    for (const [rank, list] of this.getLists().entries()) {          // rank = position in the sidebar (used to break ties between lists)
       if (!this.isVisible(list.id)) continue;
       for (const it of this.getItems(list.id)) {
         const pin = seen.get(it.placeId);
-        if (pin) pin.listIds.push(list.id);
-        else seen.set(it.placeId, { id: it.placeId, name: it.name, lat: it.lat, lng: it.lng, color: list.color, favorite: list.kind === 'favorites', listIds: [list.id] });
+        const info = { id: list.id, color: list.color, rank };
+        if (pin) { pin.listIds.push(list.id); pin.lists.push(info); }
+        else seen.set(it.placeId, { id: it.placeId, name: it.name, lat: it.lat, lng: it.lng, color: list.color, favorite: list.kind === 'favorites', listIds: [list.id], lists: [info] });
       }
     }
     return [...seen.values()];
