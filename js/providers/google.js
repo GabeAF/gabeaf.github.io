@@ -2810,7 +2810,10 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
     if (Math.abs(offset) > 3 * h) { log('the card is far outside the view, so it was not measured correctly; leaving the camera'); return; }
     if (Math.abs(err) <= 12) return;
     if (offset > 20 && px > 20) {
-      globeFovFactor = Math.max(0.3, Math.min(3, globeFovFactor * px / offset));
+            // Only believe a plausible measurement (a flight cut short by Google's recentre, or a card caught mid-move, gives a wild ratio
+      // that would otherwise stick for the whole session and send every later pan far off), and keep the factor near 1.
+      const ratio = px / offset;
+      if (ratio > 0.5 && ratio < 2) globeFovFactor = Math.max(0.6, Math.min(1.6, globeFovFactor * ratio));
     } else if (Math.abs(offset) <= 20 && px > 20) {
       // Google's recentre can land AFTER our flight and undo it: fly once more, now that it has had its say.
       log('the place did not move off the middle: Google probably recentred after our flight; flying once more');
