@@ -1377,9 +1377,10 @@ function isPhoneSized(container) {
   try { if (window.matchMedia) return window.matchMedia('(max-width: 700px)').matches; } catch { /* use the width below */ }
   return (container.clientWidth || 1000) <= 700;
 }
-function popupScale(container) {
+const POPUP_SAVED_EXTRA_H = 100;     // a saved place's card is this much taller (the Note and Source(s) rows): it is scaled to fit with them
+function popupScale(container, extraH = 0) {
   const w = container.clientWidth || 1000, h = container.clientHeight || 700;
-  const fitted = Math.min(POPUP_SCALE, (w - 24) / POPUP_W, (h - 56) / POPUP_H);
+  const fitted = Math.min(POPUP_SCALE, (w - 24) / POPUP_W, (h - 56) / (POPUP_H + extraH));
   return Math.max(0.4, fitted * (isPhoneSized(container) ? POPUP_MOBILE_FACTOR : 1));
 }
 
@@ -2163,14 +2164,28 @@ async function createFlat(container, maps, { points = [], config, dark: systemDa
       if (popup) popup.map = null;
       onPlaceOpen?.();
       const wrap = el('div', 'pp-wrap');
-      const scale = popupScale(container);
+      const scale = popupScale(container, lists?.isSaved?.(place.id) ? POPUP_SAVED_EXTRA_H : 0);
       wrap.style.setProperty('--pp-scale', String(scale));
       wrap.append(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, onClose: closePlacePopup, yelpUrl: popupCfg.yelpUrl, tripadvisorUrl: popupCfg.tripadvisorUrl, lists }));
       popup = new AdvancedMarkerElement({
         map, position: place.location, content: wrap, zIndex: 1000, title: place.displayName || ''
       });
-      // One frame later the card is on the page, so its real height can be measured for the centring.
-      requestAnimationFrame(() => { if (seq === popupSeq) panToPlace(place.location, cardBlockPx(wrap, scale)); });
+      // Once the card is on the page and has stopped changing size (the Note box and fonts settle over a few frames), its real height is
+      // measured for the centring; a saved place's card is taller, and is checked again after the pan in case it grew meanwhile.
+      (async () => {
+        const frame = () => new Promise(res => requestAnimationFrame(() => res()));
+        let last = -1, same = 0;
+        for (let i = 0; i < 30 && seq === popupSeq; i++) {
+          await frame();
+          const h = wrap.offsetHeight;
+          if (h > 100 && Math.abs(h - last) < 1) { if (++same >= 3) break; } else same = 0;
+          last = h;
+        }
+        if (seq !== popupSeq) return;
+        panToPlace(place.location, cardBlockPx(wrap, scale));
+        const panned = wrap.offsetHeight;
+        setTimeout(() => { if (seq === popupSeq && Math.abs(wrap.offsetHeight - panned) > 6) panToPlace(place.location, cardBlockPx(wrap, scale)); }, 900);
+      })();
     } catch (err) {
       console.warn('Could not load place details (is Places API (New) enabled?):', err);
     }
@@ -2445,7 +2460,6 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
     const blockPx = m0 ? m0.tipY - m0.topY : (POPUP_H + CARD_TAIL_H) * scale;        // visible height of card + tail
     if (m0) lastBlockPx = blockPx;
     const px = cardOffsetPx(blockPx, h);                                            // the place sits this far below the middle
-    const targetY = container.getBoundingClientRect().top + h / 2 + px;
     const c = destinationPoint(lat, lng, heading, px * metersPerPx());
     log('flying', { measured: Boolean(m0), blockPx: Math.round(blockPx), wantedPx: Math.round(px), range: Math.round(range), tilt, heading, fovFactor: +globeFovFactor.toFixed(3), to: c });
     // Diagnostic: where the camera centre and the place are on screen every 150 ms around the move (printed once, as a table).
@@ -2478,7 +2492,8 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
     // The camera centre was put `px * assumed metres-per-pixel` metres from the place, so the place should now sit `px` below the
     // middle. How far below it really sits tells the true metres-per-pixel.
     const midY = container.getBoundingClientRect().top + h / 2;
-    const offset = m1.tipY - midY, err = targetY - m1.tipY;
+    const offset = m1.tipY - midY;
+    const err = midY + cardOffsetPx(m1.tipY - m1.topY, h) - m1.tipY;       // aimed with the card's size NOW (a saved card can still have grown since it was first measured)
     clearInterval(sampler); sample('landed');
     log('landed', { wantedPx: Math.round(px), gotPx: Math.round(offset), leftPx: Math.round(err), placeLat: +lat.toFixed(5), placeLng: +lng.toFixed(5), flewToLat: +c.lat.toFixed(5), flewToLng: +c.lng.toFixed(5) });
     
@@ -2539,7 +2554,7 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
       // (absolute), so Google's box around it is zero-sized: its max-width / max-height limits and the overflow clipping of its
       // inner box no longer apply to the card, and the box's top-left corner is exactly the anchor point. The transform then moves
       // the card up and left so that the tail TIP (28 px below the card's bottom edge) sits on that point.
-      const scale = popupScale(container);
+      const scale = popupScale(container, lists?.isSaved?.(place.id) ? POPUP_SAVED_EXTRA_H : 0);
       const wrap = el('div', 'pp-wrap');
       Object.assign(wrap.style, { position: 'absolute', left: '0', top: '0', marginBottom: '0',
         transform: `translate(-50%, calc(-100% - ${CARD_TAIL_H}px)) scale(${scale})` });
