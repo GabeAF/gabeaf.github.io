@@ -1777,7 +1777,7 @@ function makeListButtons(place, lists) {
     // ribbons
     const b = lists.bookmarks(id);
     marks.hidden = !b.total;
-    marks.closest('.pp--nophoto')?.classList.toggle('pp--marked', b.total > 0);
+    marks.parentElement?.querySelector('.pp')?.classList.toggle('pp--marked', b.total > 0);
     if (b.total) {
       const names = b.shown.map(x => x.name);
       marks.replaceChildren(...b.shown.map(x => ribbonEl(x.color, x.name)), ...(b.more ? [el('span', 'pp-more', `+${b.more}`)] : []));
@@ -1874,9 +1874,8 @@ function makeNotes(place, lists) {
   const id = place.id;
   const root = el('div', 'pp-notes');
   root.hidden = true;
-  // Typing here must not drive the map underneath (arrow keys, + and -, dragging).
+  // Typing here must not drive the map underneath (arrow keys, + and -).
   for (const t of ['keydown', 'keyup', 'keypress']) root.addEventListener(t, ev => { if (ev.key !== 'Escape') ev.stopPropagation(); });
-  for (const t of ['pointerdown', 'mousedown', 'touchstart', 'dblclick', 'wheel']) root.addEventListener(t, ev => ev.stopPropagation(), { passive: true });
 
   const row = (label, field) => { const r = el('div', 'pp-nrow'); r.append(el('div', 'pp-nlabel', label), field); return r; };
 
@@ -1890,6 +1889,8 @@ function makeNotes(place, lists) {
   const saveNote = () => { clearTimeout(noteTimer); try { lists.setNote(id, note.value); } catch (err) { console.warn(err); } };
   note.addEventListener('input', () => { grow(); clearTimeout(noteTimer); noteTimer = setTimeout(saveNote, 500); });
   note.addEventListener('blur', saveNote);
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(grow).observe(note);      // re-wrap when the box is shown, resized or the font arrives
+  document.fonts?.ready?.then(grow);
   note.addEventListener('keydown', ev => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); note.blur(); } });
 
   // ----- sources -----
@@ -2007,13 +2008,11 @@ function buildPlaceCard(place, { maxPhotos = 3, onClose, yelpUrl = '', tripadvis
     const actions = el('div', 'pp-photo-actions');                // the + button (a share button can join it later)
     if (listBtns) actions.append(listBtns.add);
     box.append(actions);
-    if (listBtns) box.append(listBtns.marks);
     show(0);
     card.append(box);
   } else {
     card.classList.add('pp--nophoto');
     if (closeBtn) card.append(closeBtn);
-    if (listBtns) card.append(listBtns.marks);
   }
 
   // ----- title, type, address -----
@@ -2075,8 +2074,16 @@ function buildPlaceCard(place, { maxPhotos = 3, onClose, yelpUrl = '', tripadvis
   if (links.childElementCount) body.append(links);
 
   card.append(body);
+  // The card sits in a shell so the ribbons can reach above its top edge (the card itself clips what sticks out).
+  const shell = el('div', 'pp-shell');
+  shell.append(card);
+  if (listBtns) shell.append(listBtns.marks);
+  if (card.classList.contains('pp--nophoto')) shell.classList.add('pp-shell--nophoto');
+  // Nothing done on the card may reach the map underneath: Google would take a click or press on it for a click on the map and close the card.
+  for (const t of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'dblclick', 'contextmenu', 'wheel']) shell.addEventListener(t, ev => ev.stopPropagation(), { passive: true });
+  shell.addEventListener('click', ev => ev.stopPropagation());
   if (listBtns) requestAnimationFrame(listBtns.refresh);       // once the card is on the page, so the note box can be sized
-  return card;
+  return shell;
 }
 
 export async function create(container, opts) {
