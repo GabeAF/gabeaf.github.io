@@ -353,7 +353,7 @@ body.paper .stage::before {
 .pp-notes:not([hidden]) { animation: pp-pop 0.22s ease-out; }
 @keyframes pp-pop { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 .pp-nrow { display: flex; align-items: stretch; min-height: 40px; border-bottom: 1px solid var(--pp-rule); }
-.pp-nlabel { flex: 0 0 76px; box-sizing: border-box; display: flex; align-items: center; padding-right: 8px; border-right: 1px solid var(--pp-rule); color: var(--pp-muted); font-family: "Futura-Medium", "Futura Medium", "Atlas Futura", var(--pp-font); font-size: 0.85rem; font-weight: 500; line-height: 1.3; }       /* the labels and the placeholders share one type */
+.pp-nlabel { flex: 0 0 76px; box-sizing: border-box; display: flex; align-items: center; padding-right: 8px; border-right: 1px solid var(--pp-rule); color: var(--pp-muted); font-family: var(--pp-font); font-size: 0.85rem; font-weight: 700; line-height: 1.3; }       /* the labels and the placeholders share one type */
 .pp-ninput, .pp-sinput { display: block; width: 100%; min-width: 0; border: none; outline: none; background: transparent; color: var(--pp-text); font: inherit; font-family: "Atlas Futura", var(--pp-font); font-size: 0.95rem; font-weight: 500; }
 .pp-ninput { flex: 1; align-self: center; resize: none; overflow: hidden; padding: 8px 0 8px 12px; line-height: 1.3; }
 .pp-ninput::placeholder, .pp-sinput::placeholder { color: #b6babe; opacity: 1; }
