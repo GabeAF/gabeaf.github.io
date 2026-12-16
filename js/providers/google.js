@@ -1813,24 +1813,60 @@ function savedPinOptions(p) {
   return opts;
 }
 
-// Globe only: how the gold Favorites pin gets its star. 'svg' draws the whole pin as our own SVG (a <template> with an <svg> is the
-// documented way to give a 3D marker custom artwork); 'text' keeps Google's PinElement and puts a star character in it. The PinElement
-// with a custom glyph ELEMENT (what the flat map uses) draws no star on the globe, in any browser.
-const GLOBE_STAR_PIN = 'svg';
-function globeStarPin(color) {
-  const c = /^#[0-9a-f]{6}$/i.test(color) ? color : '#f4b400';
-  const t = document.createElement('template');
-  // 28 x 40 teardrop with a white outline (the same look as the PinElement pins), white star centred in the round part
-  t.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="40" viewBox="0 0 28 40">` +
-    `<path d="M14 1.5C7 1.5 1.5 7 1.5 14c0 9.6 12.5 24.5 12.5 24.5S26.5 23.6 26.5 14C26.5 7 21 1.5 14 1.5z" fill="${c}" stroke="#ffffff" stroke-width="2"/>` +
-    `<polygon points="${STAR_POINTS}" fill="#ffffff" transform="translate(6.6 6.6) scale(0.6)"/></svg>`;
-  return t;
+/* ---------- Clustering saved pins that sit too close together ---------- */
+// Settled after every zoom: pins closer than `distancePx` screen pixels are replaced by ONE slightly larger pin showing how many
+// it stands for (in the colour of the list that has the most pins in the group). Clicking it zooms in on them.
+// config.js (optional): google: { pinCluster: { enabled: true, distancePx: 44 } }
+const CLUSTER_DEFAULT_PX = 44;
+const CLUSTER_PIN_SCALE = 1.3;
+function clusterSettings(config) {
+  const c = config?.google?.pinCluster || {};
+  const px = Number(c.distancePx);
+  return { enabled: c.enabled !== false, distancePx: px > 0 ? px : CLUSTER_DEFAULT_PX };
 }
-function globePinContent(p) {
-  if (p.favorite && GLOBE_STAR_PIN === 'svg') return globeStarPin(p.color);
-  const opts = savedPinOptions(p);
-  if (p.favorite) opts.glyph = '\u2605';                 // 'text' mode: a star character instead of the SVG element
-  return new PinElement(opts);
+
+/** Greedy grouping: each pin not yet taken starts a group and takes every later free pin that is `near` it. Returns arrays of indices. */
+function groupByDistance(n, near) {
+  const taken = new Array(n).fill(false), groups = [];
+  for (let i = 0; i < n; i++) {
+    if (taken[i]) continue;
+    taken[i] = true;
+    const g = [i];
+    for (let j = i + 1; j < n; j++) if (!taken[j] && near(i, j)) { taken[j] = true; g.push(j); }
+    groups.push(g);
+  }
+  return groups;
+}
+
+/** The colour of the list that holds the most pins of the group; a tie goes to the list that comes first in the sidebar. */
+function clusterColor(pins) {
+  const tally = new globalThis.Map();
+  for (const p of pins) {
+    for (const l of (p.lists && p.lists.length ? p.lists : [{ id: p.color, color: p.color, rank: 0 }])) {
+      const t = tally.get(l.id) || { n: 0, color: l.color, rank: l.rank ?? 0 };
+      t.n++;
+      tally.set(l.id, t);
+    }
+  }
+  let best = null;
+  for (const t of tally.values()) if (!best || t.n > best.n || (t.n === best.n && t.rank < best.rank)) best = t;
+  return best?.color || pins[0]?.color || '#4363d8';
+}
+
+function clusterPinOptions(count, color) {
+  return { background: color, borderColor: '#ffffff', glyphColor: '#ffffff', glyph: String(count), scale: CLUSTER_PIN_SCALE };
+}
+
+/** Mean position of lat/lng points, via unit vectors so it behaves across the antimeridian and near the poles. */
+function meanLatLng(pts) {
+  let x = 0, y = 0, z = 0;
+  for (const p of pts) {
+    const la = p.lat * Math.PI / 180, lo = p.lng * Math.PI / 180;
+    x += Math.cos(la) * Math.cos(lo); y += Math.cos(la) * Math.sin(lo); z += Math.sin(la);
+  }
+  const n = pts.length || 1;
+  x /= n; y /= n; z /= n;
+  return { lat: Math.atan2(z, Math.hypot(x, y)) * 180 / Math.PI, lng: Math.atan2(y, x) * 180 / Math.PI };
 }
 
 /* ---------- Ribbons (which lists a place is in) ---------- */
@@ -2165,6 +2201,63 @@ async function createFlat(container, maps, { points = [], config, dark: systemDa
 
   // Saved places: one pin each (see setPins). A pin opens the same card as clicking that place on the map.
   const pinMarkers = new globalThis.Map();     // placeId -> { marker, sig }
+  const clusterCfg = clusterSettings(config);
+  let currentPins = [];                         // the pins last given to setPins
+  let clusterMarkers = [];                      // the larger count pins currently on the map
+  let clusteredAtZoom = null;
+
+  // Hides the pins that sit too close together at this zoom and shows one count pin for each such group (see clusterSettings).
+  function applyClusters() {
+    for (const m of clusterMarkers) m.map = null;
+    clusterMarkers = [];
+    const projection = map.getProjection?.();
+    const zoom = map.getZoom();
+    const show = (p, on) => { const e = pinMarkers.get(p.id), want = on ? map : null; if (e && e.marker.map !== want) e.marker.map = want; };
+    clusteredAtZoom = zoom;
+    if (!clusterCfg.enabled || !projection || typeof zoom !== 'number' || currentPins.length < 2) { currentPins.forEach(p => show(p, true)); return; }
+    const scale = 2 ** zoom, W = 256 * scale;
+    const pts = currentPins.map(p => { const w = projection.fromLatLngToPoint(new maps.LatLng(p.lat, p.lng)); return { x: w.x * scale, y: w.y * scale }; });
+    const near = (i, j) => {
+      let dx = Math.abs(pts[i].x - pts[j].x);
+      if (dx > W / 2) dx = W - dx;                                  // the shorter way round the world
+      return Math.hypot(dx, pts[i].y - pts[j].y) < clusterCfg.distancePx;
+    };
+    for (const g of groupByDistance(currentPins.length, near)) {
+      const members = g.map(i => currentPins[i]);
+      if (members.length === 1) { show(members[0], true); continue; }
+      members.forEach(p => show(p, false));
+      const seed = pts[g[0]];
+      let sx = 0, sy = 0;
+      for (const i of g) {
+        let dx = pts[i].x - seed.x;
+        if (dx > W / 2) dx -= W; else if (dx < -W / 2) dx += W;
+        sx += dx; sy += pts[i].y - seed.y;
+      }
+      const c = projection.fromPointToLatLng(new maps.Point((seed.x + sx / g.length) / scale, (seed.y + sy / g.length) / scale));
+      const marker = new AdvancedMarkerElement({
+        map, position: { lat: c.lat(), lng: c.lng() }, title: `${members.length} saved places`,
+        gmpClickable: true, content: new PinElement(clusterPinOptions(members.length, clusterColor(members)))
+      });
+      marker.addEventListener('gmp-click', () => zoomToCluster(members));
+      clusterMarkers.push(marker);
+    }
+  }
+
+  // Clicking a count pin zooms in so that its places spread out.
+  function zoomToCluster(members) {
+    const lats = members.map(p => p.lat), lngs = members.map(p => p.lng);
+    const spread = Math.max(Math.max(...lats) - Math.min(...lats), Math.max(...lngs) - Math.min(...lngs));
+    if (spread < 1e-5) {                                           // all on one spot: fitting would not help, just move in
+      map.panTo({ lat: lats[0], lng: lngs[0] });
+      map.setZoom(Math.min((map.getZoom() ?? 2) + 3, 20));
+      return;
+    }
+    const b = new maps.LatLngBounds();
+    members.forEach(p => b.extend({ lat: p.lat, lng: p.lng }));
+    map.fitBounds(b, 90);
+  }
+  // After every zoom (the map goes idle once it has settled) the groups are worked out again; panning alone does not change them.
+  map.addListener('idle', () => { if (map.getZoom() !== clusteredAtZoom) applyClusters(); });
 
   // Clicking a Google place (a POI icon) opens our own popup above it, in place of Google's info window.
   const popupCfg = placePopupSettings(config);
@@ -2242,6 +2335,7 @@ async function createFlat(container, maps, { points = [], config, dark: systemDa
   return {
     /** Shows exactly these saved places: [{ id (Google Place ID), name, lat, lng, color }]. Unchanged pins are left alone. */
     setPins(pins) {
+      currentPins = pins;
       const next = new Set(pins.map(p => p.id));
       for (const [id, e] of pinMarkers) if (!next.has(id)) { e.marker.map = null; pinMarkers.delete(id); }
       for (const p of pins) {
@@ -2250,13 +2344,14 @@ async function createFlat(container, maps, { points = [], config, dark: systemDa
         if (cur && cur.sig === sig) continue;
         if (cur) cur.marker.map = null;
         const marker = new AdvancedMarkerElement({
-          map, position: { lat: p.lat, lng: p.lng }, title: p.name,
+          map: null, position: { lat: p.lat, lng: p.lng }, title: p.name,       // put on the map by applyClusters below
           gmpClickable: true,          // without this the marker never sends gmp-click, so clicking a saved pin did nothing
           content: new PinElement(savedPinOptions(p))
         });
         marker.addEventListener('gmp-click', () => { if (canInspectPlaces() && popupCfg.enabled) openPlacePopup(p.id); });
         pinMarkers.set(p.id, { marker, sig });
       }
+      applyClusters();
     },
     fitAll(pts) {
       if (pts.length > 1) {
@@ -2309,6 +2404,8 @@ async function createFlat(container, maps, { points = [], config, dark: systemDa
       closePlacePopup();
       document.removeEventListener('keydown', onKeyDown);
       for (const e of pinMarkers.values()) e.marker.map = null;
+      for (const m of clusterMarkers) m.map = null;
+      clusterMarkers = [];
       maps.event.clearInstanceListeners(map);
     }
   };
@@ -2352,6 +2449,58 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
 
   // Saved places: one pin each (see setPins). A pin opens the same card as clicking that place on the globe.
   const pinMarkers = new globalThis.Map();     // placeId -> { marker, sig }
+  const clusterCfg = clusterSettings(config);
+  let currentPins = [];
+  let clusterMarkers = [];
+  let clusteredKey = null;                      // the camera (range|tilt) the groups were last worked out for
+  const shown = new Set();                      // ids of single pins currently on the globe
+
+  // The globe has no screen projection to ask, so "too close" is turned into metres on the ground from the camera range
+  // (the same assumed field of view as the card centring), and the groups are worked out when the camera has stopped zooming.
+  const clusterKey = () => `${Math.round(Number(globe.range) || 0)}|${Math.round(Number(globe.tilt) || 0)}`;
+  function applyClusters() {
+    for (const m of clusterMarkers) m.remove();
+    clusterMarkers = [];
+    clusteredKey = clusterKey();
+    const show = (p, on) => {
+      const e = pinMarkers.get(p.id);
+      if (!e) return;
+      if (on && !shown.has(p.id)) { globe.append(e.marker); shown.add(p.id); }
+      else if (!on && shown.has(p.id)) { e.marker.remove(); shown.delete(p.id); }
+    };
+    const range = Number(globe.range);
+    if (!clusterCfg.enabled || !(range > 0) || currentPins.length < 2) { currentPins.forEach(p => show(p, true)); return; }
+    const h = container.clientHeight || 700;
+    const cosTilt = Math.max(0.5, Math.cos((Number(globe.tilt) || 0) * Math.PI / 180));
+    const limitM = clusterCfg.distancePx * (2 * range * Math.tan(GLOBE_FOV_DEG * Math.PI / 360) / h * globeFovFactor / cosTilt);
+    const near = (i, j) => haversineKm(currentPins[i].lat, currentPins[i].lng, currentPins[j].lat, currentPins[j].lng) * 1000 < limitM;
+    for (const g of groupByDistance(currentPins.length, near)) {
+      const members = g.map(i => currentPins[i]);
+      if (members.length === 1) { show(members[0], true); continue; }
+      members.forEach(p => show(p, false));
+      const c = meanLatLng(members);
+      const marker = new Marker3DInteractiveElement({ position: { lat: c.lat, lng: c.lng }, title: `${members.length} saved places` });
+      marker.append(new PinElement(clusterPinOptions(members.length, clusterColor(members))));
+      marker.addEventListener('gmp-click', ev => { ev.stopPropagation?.(); zoomToCluster(members, c); });
+      globe.append(marker);
+      clusterMarkers.push(marker);
+    }
+  }
+
+  // Clicking a count pin flies in until its places spread out (range about 6x their spread, never more than 85% of the current range).
+  function zoomToCluster(members, c) {
+    let spreadM = 0;
+    for (const p of members) spreadM = Math.max(spreadM, haversineKm(c.lat, c.lng, p.lat, p.lng) * 1000);
+    const range = Math.min(Number(globe.range) * 0.85 || 20000000, Math.max(1500, spreadM * 6));
+    globe.flyCameraTo({ endCamera: { center: { lat: c.lat, lng: c.lng, altitude: 0 }, range, tilt: 0, heading: 0 }, durationMillis: 1500 });
+  }
+  // "At the end of a zoom": the range/tilt must have been the same for two checks in a row (about half a second) and differ from the last grouping.
+  let lastSeenKey = null, calmChecks = 0;
+  const clusterTimer = setInterval(() => {
+    const k = clusterKey();
+    if (k === lastSeenKey) calmChecks++; else { lastSeenKey = k; calmChecks = 0; }
+    if (calmChecks >= 2 && k !== clusteredKey) applyClusters();
+  }, 250);
 
   // Clicking a Google place opens a popover over it with our card, in place of Google's default one.
   const popupCfg = placePopupSettings(config);
@@ -2359,26 +2508,11 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
   let popupSeq = 0;
 
   let wantOpen = false;      // true while a card is meant to be showing (set false by OUR closing, so Google's own can be told apart)
-  let openCard = null;     // the card that is showing: { lat, lng, wrap, scale, seq }
-  let repanTimer = 0;
   function closePlacePopup() {
     popupSeq++;
     wantOpen = false;
-    clearTimeout(repanTimer);
     if (popover) popover.open = false;
   }
-  // When Google reopened the card after closing it (see the guard in openPlacePopup) it also glides the camera back onto the PIN,
-  // which puts the card off-centre. Once that has happened, move the camera to the card again, as after a search.
-  function repanSoon() {
-    clearTimeout(repanTimer);
-    repanTimer = setTimeout(() => {
-      const c = openCard;
-      if (c && wantOpen && c.seq === popupSeq) panGlobeToCard(c.lat, c.lng, c.wrap, c.scale, c.seq);
-    }, 250);
-  }
-  // Escape closes the card (Google's own light-dismiss, which is switched off below, used to do this).
-  const onGlobeKey = ev => { if (ev.key === 'Escape' && wantOpen) closePlacePopup(); };
-  document.addEventListener('keydown', onGlobeKey);
 
   // Scrolling over the card zooms the globe. The card sits inside Google's popover, and its wheel events never reached the globe's own
   // zoom handling (zooming out with the mouse over or near the card did nothing), so the wheel is handled here: it changes the camera
@@ -2580,10 +2714,6 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
       if (seq !== popupSeq || !place.location) return;
       if (!popover) {
         popover = new PopoverElement({ open: false, altitudeMode: 'CLAMP_TO_GROUND' });
-        // Google's "light dismiss" closes the popover on a tap it reads as outside it; on an iPhone that happened when the Note / Source(s)
-        // boxes were tapped (the card flashed and the camera recentred on the pin). Switched off where this property exists (it is
-        // ignored otherwise); a click on the empty globe and Escape close the card instead (see gmp-click below, and onGlobeKey).
-        popover.lightDismissDisabled = true;
         // Google draws its bubble (white box, shadow, tail) from the element's own background / radius / shadow / padding, and its
         // tail copies the background colour. Clearing those leaves only our card, which brings its own rounded shape, tail and shadow.
         Object.assign(popover.style, { background: 'transparent', boxShadow: 'none', borderRadius: '0', padding: '0' });
@@ -2598,7 +2728,7 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
           const until = performance.now() + CARD_TOUCH_GRACE_MS + 400;
           guardTimer = setInterval(() => {
             if (performance.now() > until || !wantOpen) { clearInterval(guardTimer); return; }
-            if (!popover.open) { console.info('[atlas] card: Google closed it right after the card was used; reopening'); popover.open = true; repanSoon(); }
+            if (!popover.open) { console.info('[atlas] card: Google closed it right after the card was used; reopening'); popover.open = true; }
           }, 40);
         };
         for (const t of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'touchstart', 'touchend', 'focusin']) popover.addEventListener(t, guard, true);
@@ -2616,7 +2746,6 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
       wrap.append(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, onClose: closePlacePopup, yelpUrl: popupCfg.yelpUrl, tripadvisorUrl: popupCfg.tripadvisorUrl, lists }));
       popover.replaceChildren(wrap);
       popover.positionAnchor = { lat: place.location.lat(), lng: place.location.lng(), altitude: 0 };
-      openCard = { lat: place.location.lat(), lng: place.location.lng(), wrap, scale, seq };
       wantOpen = true;
       popover.open = true;
       stopCardZoom();                                       // a wheel zoom in progress must not fight the camera flight below
@@ -2631,29 +2760,29 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
       e.preventDefault?.();                                // no Google default popover
       if (popupCfg.enabled && PopoverElement && canInspectPlaces()) { openPlacePopup(e); return; }
     }
-    closePlacePopup();                                     // a click on the empty globe closes the card
     if (e.position) onMapClick?.({ lat: e.position.lat, lng: e.position.lng });
   });
 
   return {
     /** Shows exactly these saved places: [{ id (Google Place ID), name, lat, lng, color }]. Unchanged pins are left alone. */
     setPins(pins) {
+      currentPins = pins;
       const next = new Set(pins.map(p => p.id));
-      for (const [id, e] of pinMarkers) if (!next.has(id)) { e.marker.remove(); pinMarkers.delete(id); }
+      for (const [id, e] of pinMarkers) if (!next.has(id)) { e.marker.remove(); shown.delete(id); pinMarkers.delete(id); }
       for (const p of pins) {
         const sig = `${p.color}|${p.lat}|${p.lng}|${p.name}|${p.favorite ? 1 : 0}`;
         const cur = pinMarkers.get(p.id);
         if (cur && cur.sig === sig) continue;
-        cur?.marker.remove();
+        if (cur) { cur.marker.remove(); shown.delete(p.id); }
         const marker = new Marker3DInteractiveElement({ position: { lat: p.lat, lng: p.lng }, title: p.name });
-        marker.append(globePinContent(p));
+        marker.append(new PinElement(savedPinOptions(p)));
         marker.addEventListener('gmp-click', ev => {
           ev.stopPropagation?.();
           if (canInspectPlaces() && popupCfg.enabled && PopoverElement) openPlacePopup({ placeId: p.id });
         });
-        globe.append(marker);
-        pinMarkers.set(p.id, { marker, sig });
+        pinMarkers.set(p.id, { marker, sig });       // put on the globe by applyClusters below
       }
+      applyClusters();
     },
     /** Frames the given places ({lat, lng}); with none, the whole globe. `animate` flies there instead of jumping. */
     fitAll(pts, { animate = false } = {}) {
@@ -2706,11 +2835,10 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
     },
     closePlacePopup,
     destroy() {
+      clearInterval(clusterTimer);
       cleanupLines();
       clearSearchPin();
       stopCardZoom();
-      clearTimeout(repanTimer);
-      document.removeEventListener('keydown', onGlobeKey);
       popupSeq++;
       popover?.remove();
       globe.remove();
