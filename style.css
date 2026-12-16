@@ -211,7 +211,7 @@ body.paper .stage::before {
   isolation: isolate;                 /* keeps the rounded clipping reliable on phones */
   width: 360px;
   max-width: calc(100vw - 40px);
-  max-height: min(560px, calc(100vh - 80px));
+  max-height: min(720px, calc(100vh - 80px));     /* taller than before: a saved place also shows its Note and Source(s) rows */
   overflow-x: hidden; overflow-y: auto;
   background: #fff;
   color: var(--pp-text);
@@ -329,6 +329,47 @@ body.paper .stage::before {
 .pp-star { width: 38px; height: 38px; padding: 5px; color: #c4c7cb; transition: transform 0.12s ease, color 0.12s ease; }
 .pp-star:hover, .pp-star--on { color: #f4b400; }
 .pp-act:focus-visible, .pp-star:focus-visible { outline: 2px solid var(--pp-link); outline-offset: 1px; border-radius: 50%; }
+
+/* ---------- Place card: ribbons (the lists a place is in), Note and Source(s) ---------- */
+/* Ribbons hang from the top edge of the photo, top right: up to three, then "+N". See ListStore.bookmarks for the order. */
+.pp-marks { position: absolute; z-index: 2; top: 0; right: 14px; display: flex; align-items: flex-start; gap: 5px; margin: 0; padding: 0; border: none; background: none; color: #fff; cursor: pointer; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.4)); }
+.pp-marks[hidden] { display: none; }
+.pp-marks:focus-visible { outline: 2px solid #fff; outline-offset: 3px; border-radius: 4px; }
+.pp-ribbon { display: block; width: 26px; height: 40px; line-height: 0; }
+.pp-ribbon svg { display: block; }
+.pp-more { align-self: flex-start; margin: 5px 0 0 3px; font-size: 1.15rem; font-weight: 700; line-height: 1.1; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55); }
+.pp--nophoto .pp-marks { right: 54px; filter: none; }
+.pp--nophoto .pp-more { color: var(--pp-muted); text-shadow: none; }
+.pp--nophoto.pp--marked .pp-body { padding-top: 48px; }       /* no photo to hang the ribbons from: they get a strip of their own above the name */
+
+/* Note and Source(s): they pop in under the address once the place is saved. */
+.pp-notes { margin-top: -12px; margin-bottom: 12px; }
+.pp-notes:not([hidden]) { animation: pp-pop 0.22s ease-out; }
+@keyframes pp-pop { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+.pp-nrow { display: flex; align-items: stretch; min-height: 40px; border-bottom: 1px solid var(--pp-rule); }
+.pp-nlabel { flex: 0 0 84px; box-sizing: border-box; display: flex; align-items: center; padding-right: 8px; border-right: 1px solid var(--pp-rule); color: var(--pp-muted); font-size: 1rem; }
+.pp-ninput, .pp-sinput { display: block; width: 100%; min-width: 0; border: none; outline: none; background: transparent; color: var(--pp-text); font: inherit; font-size: 1rem; font-weight: 500; }
+.pp-ninput { flex: 1; align-self: center; resize: none; overflow: hidden; padding: 8px 0 8px 12px; line-height: 1.3; }
+.pp-ninput::placeholder, .pp-sinput::placeholder { color: #b6babe; font-style: italic; font-weight: 400; font-size: 0.94rem; }
+.pp-sinput { text-overflow: ellipsis; }
+.pp-sfield { flex: 1; min-width: 0; padding: 4px 0 4px 12px; display: flex; flex-direction: column; justify-content: center; }
+.pp-srcs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; min-height: 32px; }
+.pp-sinput { flex: 1 1 140px; padding: 6px 0; }
+.pp-sinput.pp-bad { color: #d93025; }
+.pp-serr { margin-top: 2px; color: #d93025; font-size: 0.74rem; line-height: 1.25; }
+.pp-serr[hidden] { display: none; }
+.pp-sadd { flex: 0 0 auto; width: 28px; height: 28px; padding: 0; border: 1.5px dashed #c4c7cb; border-radius: 50%; background: none; color: #9aa0a6; font-size: 1.2rem; line-height: 1; cursor: pointer; }
+.pp-sadd:hover { border-color: var(--pp-link); color: var(--pp-link); }
+.pp-src { position: relative; flex: 0 0 auto; display: inline-block; }
+.pp .pp-src-link { position: relative; display: block; width: 34px; height: 34px; color: inherit; text-decoration: none; }
+.pp-src-logo, .pp-src-svg { display: block; width: 100%; height: 100%; }
+.pp-src-logo img { display: block; width: 100%; height: 100%; object-fit: contain; }
+/* @ = an account, an arrow = one post. */
+.pp-src-badge { position: absolute; right: -6px; bottom: -4px; box-sizing: border-box; width: 17px; height: 17px; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: #3c4043; color: #fff; box-shadow: 0 0 0 1.5px #fff; font-size: 0.66rem; font-weight: 700; line-height: 1; }
+.pp-src-badge svg { display: block; width: 11px; height: 11px; }
+.pp-src-x { position: absolute; top: -7px; right: -8px; z-index: 1; display: none; width: 16px; height: 16px; padding: 0; border: none; border-radius: 50%; background: #5f6368; color: #fff; font-size: 0.8rem; line-height: 16px; text-align: center; cursor: pointer; box-shadow: 0 0 0 1.5px #fff; }
+.pp-src:hover .pp-src-x, .pp-src:focus-within .pp-src-x { display: block; }
+@media (hover: none) { .pp-src-x { display: block; } }
 
 /* ---------- My lists (sidebar) ---------- */
 .lists-panel { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
