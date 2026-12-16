@@ -1813,6 +1813,26 @@ function savedPinOptions(p) {
   return opts;
 }
 
+// Globe only: how the gold Favorites pin gets its star. 'svg' draws the whole pin as our own SVG (a <template> with an <svg> is the
+// documented way to give a 3D marker custom artwork); 'text' keeps Google's PinElement and puts a star character in it. The PinElement
+// with a custom glyph ELEMENT (what the flat map uses) draws no star on the globe, in any browser.
+const GLOBE_STAR_PIN = 'svg';
+function globeStarPin(color) {
+  const c = /^#[0-9a-f]{6}$/i.test(color) ? color : '#f4b400';
+  const t = document.createElement('template');
+  // 28 x 40 teardrop with a white outline (the same look as the PinElement pins), white star centred in the round part
+  t.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="40" viewBox="0 0 28 40">` +
+    `<path d="M14 1.5C7 1.5 1.5 7 1.5 14c0 9.6 12.5 24.5 12.5 24.5S26.5 23.6 26.5 14C26.5 7 21 1.5 14 1.5z" fill="${c}" stroke="#ffffff" stroke-width="2"/>` +
+    `<polygon points="${STAR_POINTS}" fill="#ffffff" transform="translate(6.6 6.6) scale(0.6)"/></svg>`;
+  return t;
+}
+function globePinContent(p) {
+  if (p.favorite && GLOBE_STAR_PIN === 'svg') return globeStarPin(p.color);
+  const opts = savedPinOptions(p);
+  if (p.favorite) opts.glyph = '\u2605';                 // 'text' mode: a star character instead of the SVG element
+  return new PinElement(opts);
+}
+
 /* ---------- Ribbons (which lists a place is in) ---------- */
 // A fill in the list's colour with a slightly lighter outline; it hangs from the top edge of the photo, so the top is left open.
 function lighten(hex, t = 0.42) {
@@ -2339,11 +2359,26 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
   let popupSeq = 0;
 
   let wantOpen = false;      // true while a card is meant to be showing (set false by OUR closing, so Google's own can be told apart)
+  let openCard = null;     // the card that is showing: { lat, lng, wrap, scale, seq }
+  let repanTimer = 0;
   function closePlacePopup() {
     popupSeq++;
     wantOpen = false;
+    clearTimeout(repanTimer);
     if (popover) popover.open = false;
   }
+  // When Google reopened the card after closing it (see the guard in openPlacePopup) it also glides the camera back onto the PIN,
+  // which puts the card off-centre. Once that has happened, move the camera to the card again, as after a search.
+  function repanSoon() {
+    clearTimeout(repanTimer);
+    repanTimer = setTimeout(() => {
+      const c = openCard;
+      if (c && wantOpen && c.seq === popupSeq) panGlobeToCard(c.lat, c.lng, c.wrap, c.scale, c.seq);
+    }, 250);
+  }
+  // Escape closes the card (Google's own light-dismiss, which is switched off below, used to do this).
+  const onGlobeKey = ev => { if (ev.key === 'Escape' && wantOpen) closePlacePopup(); };
+  document.addEventListener('keydown', onGlobeKey);
 
   // Scrolling over the card zooms the globe. The card sits inside Google's popover, and its wheel events never reached the globe's own
   // zoom handling (zooming out with the mouse over or near the card did nothing), so the wheel is handled here: it changes the camera
@@ -2545,6 +2580,10 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
       if (seq !== popupSeq || !place.location) return;
       if (!popover) {
         popover = new PopoverElement({ open: false, altitudeMode: 'CLAMP_TO_GROUND' });
+        // Google's "light dismiss" closes the popover on a tap it reads as outside it; on an iPhone that happened when the Note / Source(s)
+        // boxes were tapped (the card flashed and the camera recentred on the pin). Switched off where this property exists (it is
+        // ignored otherwise); a click on the empty globe and Escape close the card instead (see gmp-click below, and onGlobeKey).
+        popover.lightDismissDisabled = true;
         // Google draws its bubble (white box, shadow, tail) from the element's own background / radius / shadow / padding, and its
         // tail copies the background colour. Clearing those leaves only our card, which brings its own rounded shape, tail and shadow.
         Object.assign(popover.style, { background: 'transparent', boxShadow: 'none', borderRadius: '0', padding: '0' });
@@ -2559,7 +2598,7 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
           const until = performance.now() + CARD_TOUCH_GRACE_MS + 400;
           guardTimer = setInterval(() => {
             if (performance.now() > until || !wantOpen) { clearInterval(guardTimer); return; }
-            if (!popover.open) { console.info('[atlas] card: Google closed it right after the card was used; reopening'); popover.open = true; }
+            if (!popover.open) { console.info('[atlas] card: Google closed it right after the card was used; reopening'); popover.open = true; repanSoon(); }
           }, 40);
         };
         for (const t of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'touchstart', 'touchend', 'focusin']) popover.addEventListener(t, guard, true);
@@ -2577,6 +2616,7 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
       wrap.append(buildPlaceCard(place, { maxPhotos: popupCfg.maxPhotos, onClose: closePlacePopup, yelpUrl: popupCfg.yelpUrl, tripadvisorUrl: popupCfg.tripadvisorUrl, lists }));
       popover.replaceChildren(wrap);
       popover.positionAnchor = { lat: place.location.lat(), lng: place.location.lng(), altitude: 0 };
+      openCard = { lat: place.location.lat(), lng: place.location.lng(), wrap, scale, seq };
       wantOpen = true;
       popover.open = true;
       stopCardZoom();                                       // a wheel zoom in progress must not fight the camera flight below
@@ -2591,6 +2631,7 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
       e.preventDefault?.();                                // no Google default popover
       if (popupCfg.enabled && PopoverElement && canInspectPlaces()) { openPlacePopup(e); return; }
     }
+    closePlacePopup();                                     // a click on the empty globe closes the card
     if (e.position) onMapClick?.({ lat: e.position.lat, lng: e.position.lng });
   });
 
@@ -2605,7 +2646,7 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
         if (cur && cur.sig === sig) continue;
         cur?.marker.remove();
         const marker = new Marker3DInteractiveElement({ position: { lat: p.lat, lng: p.lng }, title: p.name });
-        marker.append(new PinElement(savedPinOptions(p)));
+        marker.append(globePinContent(p));
         marker.addEventListener('gmp-click', ev => {
           ev.stopPropagation?.();
           if (canInspectPlaces() && popupCfg.enabled && PopoverElement) openPlacePopup({ placeId: p.id });
@@ -2668,6 +2709,8 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
       cleanupLines();
       clearSearchPin();
       stopCardZoom();
+      clearTimeout(repanTimer);
+      document.removeEventListener('keydown', onGlobeKey);
       popupSeq++;
       popover?.remove();
       globe.remove();
