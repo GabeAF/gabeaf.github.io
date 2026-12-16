@@ -1781,7 +1781,7 @@ function makeListButtons(place, lists) {
     marks.parentElement?.querySelector('.pp')?.classList.toggle('pp--marked', b.total > 0);
     if (b.total) {
       const names = b.shown.map(x => x.name);
-      marks.replaceChildren(...b.shown.map(x => ribbonEl(x.color, x.name)), ...(b.more ? [el('span', 'pp-more', `+${b.more}`)] : []));
+      marks.replaceChildren(...b.shown.map(x => ribbonEl(x.color, x.name, x.favorite)), ...(b.more ? [el('span', 'pp-more', `+${b.more}`)] : []));
       marks.title = `Saved in: ${names.join(', ')}${b.more ? ` and ${b.more} more` : ''}`;
       marks.setAttribute('aria-label', `Saved in ${b.total} list${b.total === 1 ? '' : 's'}. Click to edit.`);
     }
@@ -1803,11 +1803,11 @@ function lighten(hex, t = 0.42) {
   const n = parseInt(hex.slice(1), 16);
   return 'rgb(' + [n >> 16 & 255, n >> 8 & 255, n & 255].map(v => Math.round(v + (255 - v) * t)).join(',') + ')';
 }
-function ribbonEl(color, label) {
+function ribbonEl(color, label, favorite = false) {
   const c = /^#[0-9a-f]{6}$/i.test(color) ? color : '#4363d8';
   const span = el('span', 'pp-ribbon');
   span.title = label;
-  span.innerHTML = `<svg viewBox="0 0 26 40" width="26" height="40" aria-hidden="true"><path d="M1.5 0V38.2L13 29.5L24.5 38.2V0" fill="${c}" stroke="${lighten(c)}" stroke-width="2" stroke-linejoin="round"/></svg>`;
+  span.innerHTML = `<svg viewBox="0 0 26 40" width="26" height="40" aria-hidden="true"><path d="M1.5 0V38.2L13 29.5L24.5 38.2V0" fill="${c}" stroke="${lighten(c)}" stroke-width="2" stroke-linejoin="round"/>${favorite ? `<polygon points="${STAR_POINTS}" transform="translate(5.8 7.6) scale(0.6)" fill="#fff"/>` : ''}</svg>`;     // Favorites: a white star on the gold ribbon
   return span;
 }
 
