@@ -296,7 +296,7 @@ export class ListStore {
       for (const it of this.getItems(list.id)) {
         const pin = seen.get(it.placeId);
         if (pin) pin.listIds.push(list.id);
-        else seen.set(it.placeId, { id: it.placeId, name: it.name, lat: it.lat, lng: it.lng, color: list.color, listIds: [list.id] });
+        else seen.set(it.placeId, { id: it.placeId, name: it.name, lat: it.lat, lng: it.lng, color: list.color, favorite: list.kind === 'favorites', listIds: [list.id] });
       }
     }
     return [...seen.values()];
