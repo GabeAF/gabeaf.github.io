@@ -1867,6 +1867,53 @@ function clusterPinOptions(count, color, forGlobe = false) {
   return { background: color, borderColor: '#ffffff', glyphColor: '#ffffff', glyph: label, scale: CLUSTER_PIN_SCALE };
 }
 
+const GLYPH_PATHS = {
+  '0': [0.556, 'M0.515 -0.344Q0.515 -0.17 0.455 -0.08Q0.396 0.01 0.276 0.01Q0.04 0.01 0.04 -0.344Q0.04 -0.468 0.065 -0.546Q0.091 -0.624 0.143 -0.661Q0.195 -0.698 0.28 -0.698Q0.402 -0.698 0.458 -0.61Q0.515 -0.521 0.515 -0.344ZM0.377 -0.344Q0.377 -0.439 0.368 -0.492Q0.359 -0.545 0.338 -0.568Q0.318 -0.591 0.279 -0.591Q0.237 -0.591 0.216 -0.568Q0.195 -0.544 0.186 -0.492Q0.177 -0.439 0.177 -0.344Q0.177 -0.25 0.186 -0.197Q0.196 -0.144 0.217 -0.121Q0.237 -0.098 0.277 -0.098Q0.316 -0.098 0.337 -0.122Q0.358 -0.146 0.368 -0.2Q0.377 -0.253 0.377 -0.344Z'],
+  '1': [0.556, 'M0.063 0V-0.102H0.233V-0.571L0.068 -0.468V-0.576L0.241 -0.688H0.371V-0.102H0.528V0Z'],
+  '2': [0.556, 'M0.035 0V-0.095Q0.062 -0.154 0.111 -0.21Q0.161 -0.267 0.236 -0.328Q0.308 -0.386 0.337 -0.424Q0.366 -0.462 0.366 -0.499Q0.366 -0.589 0.276 -0.589Q0.232 -0.589 0.209 -0.565Q0.186 -0.542 0.179 -0.494L0.041 -0.502Q0.052 -0.598 0.112 -0.648Q0.172 -0.698 0.275 -0.698Q0.386 -0.698 0.446 -0.647Q0.505 -0.597 0.505 -0.505Q0.505 -0.457 0.486 -0.417Q0.467 -0.378 0.438 -0.345Q0.408 -0.312 0.371 -0.284Q0.335 -0.255 0.301 -0.228Q0.267 -0.2 0.239 -0.172Q0.21 -0.145 0.197 -0.113H0.516V0Z'],
+  '3': [0.556, 'M0.52 -0.191Q0.52 -0.094 0.457 -0.042Q0.393 0.011 0.276 0.011Q0.165 0.011 0.1 -0.04Q0.034 -0.091 0.023 -0.187L0.163 -0.199Q0.176 -0.1 0.275 -0.1Q0.325 -0.1 0.352 -0.125Q0.379 -0.149 0.379 -0.199Q0.379 -0.245 0.346 -0.27Q0.313 -0.294 0.248 -0.294H0.2V-0.405H0.245Q0.304 -0.405 0.333 -0.429Q0.363 -0.453 0.363 -0.498Q0.363 -0.541 0.34 -0.565Q0.316 -0.589 0.271 -0.589Q0.228 -0.589 0.202 -0.565Q0.176 -0.542 0.172 -0.499L0.035 -0.509Q0.045 -0.598 0.108 -0.648Q0.171 -0.698 0.273 -0.698Q0.381 -0.698 0.442 -0.65Q0.502 -0.601 0.502 -0.515Q0.502 -0.451 0.465 -0.409Q0.427 -0.368 0.355 -0.354V-0.352Q0.435 -0.343 0.477 -0.3Q0.52 -0.257 0.52 -0.191Z'],
+  '4': [0.556, 'M0.459 -0.14V0H0.328V-0.14H0.015V-0.243L0.306 -0.688H0.459V-0.242H0.551V-0.14ZM0.328 -0.467Q0.328 -0.494 0.33 -0.524Q0.332 -0.555 0.333 -0.564Q0.32 -0.537 0.287 -0.485L0.127 -0.242H0.328Z'],
+  '5': [0.556, 'M0.528 -0.229Q0.528 -0.12 0.46 -0.055Q0.392 0.01 0.273 0.01Q0.17 0.01 0.108 -0.037Q0.045 -0.083 0.031 -0.172L0.168 -0.183Q0.179 -0.139 0.206 -0.119Q0.233 -0.099 0.275 -0.099Q0.326 -0.099 0.357 -0.132Q0.387 -0.165 0.387 -0.226Q0.387 -0.28 0.358 -0.313Q0.33 -0.345 0.278 -0.345Q0.221 -0.345 0.185 -0.301H0.051L0.075 -0.688H0.488V-0.586H0.199L0.188 -0.412Q0.238 -0.456 0.312 -0.456Q0.411 -0.456 0.469 -0.395Q0.528 -0.334 0.528 -0.229Z'],
+  '6': [0.556, 'M0.52 -0.225Q0.52 -0.115 0.458 -0.053Q0.397 0.01 0.289 0.01Q0.167 0.01 0.102 -0.075Q0.037 -0.161 0.037 -0.328Q0.037 -0.512 0.103 -0.605Q0.169 -0.698 0.292 -0.698Q0.379 -0.698 0.43 -0.66Q0.48 -0.621 0.501 -0.54L0.372 -0.522Q0.354 -0.59 0.289 -0.59Q0.234 -0.59 0.202 -0.535Q0.171 -0.479 0.171 -0.367Q0.193 -0.404 0.232 -0.423Q0.271 -0.443 0.32 -0.443Q0.413 -0.443 0.466 -0.384Q0.52 -0.326 0.52 -0.225ZM0.382 -0.221Q0.382 -0.28 0.355 -0.311Q0.328 -0.342 0.281 -0.342Q0.235 -0.342 0.208 -0.313Q0.181 -0.284 0.181 -0.236Q0.181 -0.176 0.209 -0.136Q0.238 -0.097 0.284 -0.097Q0.331 -0.097 0.356 -0.13Q0.382 -0.163 0.382 -0.221Z'],
+  '7': [0.556, 'M0.512 -0.579Q0.466 -0.506 0.425 -0.437Q0.383 -0.368 0.353 -0.299Q0.322 -0.229 0.304 -0.156Q0.286 -0.082 0.286 0H0.143Q0.143 -0.086 0.166 -0.166Q0.188 -0.247 0.23 -0.33Q0.273 -0.413 0.385 -0.575H0.043V-0.688H0.512Z'],
+  '8': [0.556, 'M0.525 -0.194Q0.525 -0.097 0.461 -0.044Q0.397 0.01 0.279 0.01Q0.161 0.01 0.096 -0.043Q0.032 -0.097 0.032 -0.193Q0.032 -0.259 0.07 -0.304Q0.108 -0.349 0.172 -0.36V-0.362Q0.116 -0.374 0.082 -0.417Q0.048 -0.46 0.048 -0.516Q0.048 -0.601 0.108 -0.649Q0.167 -0.698 0.277 -0.698Q0.389 -0.698 0.448 -0.651Q0.508 -0.603 0.508 -0.515Q0.508 -0.459 0.474 -0.417Q0.44 -0.374 0.383 -0.363V-0.361Q0.45 -0.35 0.488 -0.306Q0.525 -0.263 0.525 -0.194ZM0.367 -0.508Q0.367 -0.557 0.345 -0.579Q0.322 -0.602 0.277 -0.602Q0.188 -0.602 0.188 -0.508Q0.188 -0.409 0.278 -0.409Q0.323 -0.409 0.345 -0.432Q0.367 -0.455 0.367 -0.508ZM0.383 -0.205Q0.383 -0.313 0.276 -0.313Q0.226 -0.313 0.199 -0.285Q0.173 -0.256 0.173 -0.203Q0.173 -0.143 0.199 -0.115Q0.226 -0.087 0.28 -0.087Q0.333 -0.087 0.358 -0.115Q0.383 -0.143 0.383 -0.205Z'],
+  '9': [0.556, 'M0.519 -0.355Q0.519 -0.172 0.452 -0.081Q0.385 0.01 0.262 0.01Q0.171 0.01 0.12 -0.029Q0.068 -0.068 0.047 -0.152L0.176 -0.17Q0.195 -0.098 0.264 -0.098Q0.321 -0.098 0.352 -0.153Q0.383 -0.208 0.384 -0.317Q0.366 -0.28 0.323 -0.26Q0.281 -0.239 0.232 -0.239Q0.142 -0.239 0.088 -0.301Q0.035 -0.362 0.035 -0.468Q0.035 -0.576 0.097 -0.637Q0.16 -0.698 0.275 -0.698Q0.398 -0.698 0.459 -0.613Q0.519 -0.527 0.519 -0.355ZM0.374 -0.451Q0.374 -0.515 0.346 -0.553Q0.318 -0.591 0.271 -0.591Q0.226 -0.591 0.2 -0.558Q0.174 -0.525 0.174 -0.467Q0.174 -0.41 0.2 -0.375Q0.226 -0.341 0.272 -0.341Q0.316 -0.341 0.345 -0.371Q0.374 -0.401 0.374 -0.451Z'],
+  '+': [0.584, 'M0.347 -0.278V-0.079H0.237V-0.278H0.042V-0.387H0.237V-0.586H0.347V-0.387H0.543V-0.278Z']
+};
+
+// Globe pins are drawn as inline SVG (Google's documented way to give a 3D marker its own graphic: an <svg> inside a <template>).
+// The digits are outlines (paths), not text, so they never depend on a font being available to the 3D renderer.
+const GLOBE_PIN_W = 30;          // width in px of a single saved pin on the globe (height = 1.3 x width); count pins are CLUSTER_PIN_SCALE x this
+const GLYPH_CAP = 0.688;         // cap height of the digit outlines, in em
+function glyphRun(text, cx, cy, maxCapPx, maxWidthPx) {
+  let adv = 0;
+  for (const ch of text) adv += (GLYPH_PATHS[ch] || [0.556])[0];
+  const em = Math.min(maxCapPx / GLYPH_CAP, maxWidthPx / adv);       // font size in viewBox units
+  let x = 0, out = '';
+  for (const ch of text) {
+    const g = GLYPH_PATHS[ch]; if (!g) continue;
+    out += `<path transform="translate(${x.toFixed(3)} 0)" d="${g[1]}"/>`;
+    x += g[0];
+  }
+  return `<g fill="#fff" transform="translate(${(cx - adv * em / 2).toFixed(2)} ${(cy + GLYPH_CAP * em / 2).toFixed(2)}) scale(${em.toFixed(3)})">${out}</g>`;
+}
+/** Returns a <template> holding the SVG pin, or null if the browser could not parse it. `count` draws a number, `star` a star, else a dot. */
+function globeSvgPin({ color, count = 0, star = false, scale = 1 }) {
+  const fill = String(color || '#4363d8').replace(/[^#a-zA-Z0-9(),.% ]/g, '');
+  let glyph;
+  if (count > 0) glyph = glyphRun(count > 99 ? '99+' : String(count), 20, 20, 15, 27);
+  else if (star) glyph = `<polygon fill="#fff" points="${STAR_POINTS}" transform="translate(20 20) scale(0.8) translate(-12 -12)"/>`;
+  else glyph = '<circle cx="20" cy="20" r="6" fill="#fff"/>';
+  const w = GLOBE_PIN_W * scale, h = w * 1.3;
+  const str = `<svg xmlns="http://www.w3.org/2000/svg" width="${w.toFixed(1)}" height="${h.toFixed(1)}" viewBox="0 0 40 52">` +
+    `<path d="M20 50C20 50 3 33 3 20A17 17 0 1 1 37 20C37 33 20 50 20 50Z" fill="${fill}" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/>${glyph}</svg>`;
+  const el = new DOMParser().parseFromString(str, 'image/svg+xml').documentElement;
+  if (!el || el.nodeName.toLowerCase() !== 'svg') return null;
+  const t = document.createElement('template');
+  t.content.append(el);
+  return t;
+}
+
 /** A PinElement for the 3D globe. Google documents `glyphText` for 3D markers; if this Maps version ignores it, fall back to `glyph`. */
 let glyphTextReported = false;
 function globePin(PinElement, opts) {
@@ -2500,7 +2547,7 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
   // so a re-attached marker can never lose its custom glyph (the Favorites star).
   function makeSingle(p) {
     const marker = new Marker3DInteractiveElement({ position: { lat: p.lat, lng: p.lng }, title: p.name });
-    marker.append(globePin(PinElement, savedPinOptions(p, true)));
+    marker.append(globeSvgPin({ color: p.color, star: p.favorite }) || globePin(PinElement, savedPinOptions(p, true)));
     marker.addEventListener('gmp-click', ev => {
       ev.stopPropagation?.();
       if (canInspectPlaces() && popupCfg.enabled && PopoverElement) openPlacePopup({ placeId: p.id });
@@ -2511,19 +2558,19 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
   // The globe has no screen projection to ask, so "too close" is turned into metres on the ground from the camera range
   // (the same assumed field of view as the card centring), and the groups are worked out once the camera has stopped zooming.
   const clusterKey = () => `${Math.round(Number(globe.range) || 0)}|${Math.round(Number(globe.tilt) || 0)}`;
-  function applyClusters() {
-    clusteredKey = clusterKey();
+  function applyClusters(ov = null) {          // ov = { range, tilt }: group for where the camera is GOING (a flight that has just started)
+    clusteredKey = ov ? `${Math.round(ov.range)}|${Math.round(ov.tilt)}` : clusterKey();
     const show = (p, on) => {
       const e = pinMarkers.get(p.id);
       if (!e) return;
       if (on && !e.marker) { e.marker = makeSingle(p); globe.append(e.marker); }
       else if (!on && e.marker) { e.marker.remove(); e.marker = null; }
     };
-    const range = Number(globe.range);
+    const range = ov ? ov.range : Number(globe.range);
     let groups;
     if (clusterCfg.enabled && range > 0 && currentPins.length >= 2) {
       const h = container.clientHeight || 700;
-      const cosTilt = Math.max(0.5, Math.cos((Number(globe.tilt) || 0) * Math.PI / 180));
+      const cosTilt = Math.max(0.5, Math.cos(((ov ? ov.tilt : Number(globe.tilt)) || 0) * Math.PI / 180));
       const limitM = clusterCfg.distancePx * (2 * range * Math.tan(GLOBE_FOV_DEG * Math.PI / 360) / h * globeFovFactor / cosTilt);
       const near = (i, j) => haversineKm(currentPins[i].lat, currentPins[i].lng, currentPins[j].lat, currentPins[j].lng) * 1000 < limitM;
       groups = groupByDistance(currentPins.length, near);
@@ -2539,7 +2586,7 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
     for (const [key, w] of wanted) {
       if (clusterMarkers.has(key)) continue;
       const marker = new Marker3DInteractiveElement({ position: { lat: w.centre.lat, lng: w.centre.lng }, title: `${w.members.length} saved places` });
-      marker.append(globePin(PinElement, clusterPinOptions(w.members.length, clusterColor(w.members), true)));
+      marker.append(globeSvgPin({ color: clusterColor(w.members), count: w.members.length, scale: CLUSTER_PIN_SCALE }) || globePin(PinElement, clusterPinOptions(w.members.length, clusterColor(w.members), true)));
       marker.addEventListener('gmp-click', ev => { ev.stopPropagation?.(); zoomToCluster(w.members, w.centre); });
       globe.append(marker);
       clusterMarkers.set(key, marker);
@@ -2551,19 +2598,22 @@ async function createGlobe(container, maps, { points = [], config, dark: systemD
     let spreadM = 0;
     for (const p of members) spreadM = Math.max(spreadM, haversineKm(c.lat, c.lng, p.lat, p.lng) * 1000);
     const range = Math.min(Number(globe.range) * 0.85 || 20000000, Math.max(1500, spreadM * 6));
-    globe.flyCameraTo({ endCamera: { center: { lat: c.lat, lng: c.lng, altitude: 0 }, range, tilt: 0, heading: 0 }, durationMillis: 1500 });
+    applyClusters({ range, tilt: 0 });       // separate the pins for the DESTINATION now, so they are there as the camera arrives (not after it lands)
+    globe.flyCameraTo({ endCamera: { center: { lat: c.lat, lng: c.lng, altitude: 0 }, range, tilt: 0, heading: 0 }, durationMillis: 900 });
   }
 
   // A scroll (mouse wheel, or a two-finger pinch) counts as a zoom: for the next 2 seconds the camera distance is checked 10 times
   // a second, and the pins are regrouped as soon as it has held still for 2 checks (0.2 s). When the 2 s are up there is one last check.
   // Nothing runs while the person is not zooming. A flight that ends (search, clicking a count pin) starts the same window.
-  const CLUSTER_POLL_MS = 100, CLUSTER_WINDOW_MS = 2000;
+  const CLUSTER_POLL_MS = 60, CLUSTER_WINDOW_MS = 2000;
   let pollTimer = null, pollUntil = 0, lastSeenKey = null, calmChecks = 0;
   function stopPolling() { clearInterval(pollTimer); pollTimer = null; }
   function clusterTick() {
     const k = clusterKey();
     if (k === lastSeenKey) calmChecks++; else { lastSeenKey = k; calmChecks = 0; }
-    if (calmChecks >= 2 && k !== clusteredKey) applyClusters();
+    // regroup once the camera has held still for one check (~0.06 s), or already during the zoom once the distance has changed by a quarter
+    const r0 = parseFloat(clusteredKey) || 0, r1 = parseFloat(k) || 0;
+    if ((calmChecks >= 1 && k !== clusteredKey) || (r0 > 0 && Math.abs(r1 - r0) / r0 > 0.25)) applyClusters();
     if (Date.now() >= pollUntil) { if (k !== clusteredKey) applyClusters(); stopPolling(); }
   }
   function zoomInput() {
