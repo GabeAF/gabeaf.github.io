@@ -1447,7 +1447,11 @@ function placePopupSettings(config) {
 
 // Yelp / TripAdvisor score via the user's Cloudflare Workers. Slow the first time (the Worker runs scrapers), so the
 // card shows immediately and this fills in later; one request per place per page visit.
-const YELP_TIMEOUT_MS = 60000;   // after this a Yelp / TripAdvisor row shows "n/a" (the Worker keeps going and caches its answer for next time)
+const YELP_TIMEOUT_MS = 60000;   // after this a Yelp row shows "n/a" (the Worker keeps going and caches its answer for next time)
+// TripAdvisor chains two actors (find the place, then verify it and read its rating), so a first lookup can run well past a minute.
+// A card that gives up earlier shows "n/a" while the Worker is still working, and a Worker whose browser has gone away is only
+// allowed ~30 s more by Cloudflare. Staying connected longer lets the lookup finish and show up on the card.
+const TA_TIMEOUT_MS = 120000;
 const yelpCache = new globalThis.Map();   // (also used for TripAdvisor: the key includes the Worker URL)
 // The Worker streams its progress as it works (one JSON object per line): {"progress":{"step":1,"total":3}} while it moves
 // on to fallback searches, then {"final":{...result}}. A cached answer or an older Worker replies with plain JSON instead.
@@ -1473,7 +1477,7 @@ async function readScore(url, signal, onProgress) {
   return result;
 }
 const yelpProgress = new globalThis.Map();   // same keys as yelpCache: latest progress + listeners (a card reopened mid-search joins in)
-function fetchScore(workerUrl, place, extra = {}, onProgress = null) {
+function fetchScore(workerUrl, place, extra = {}, onProgress = null, timeoutMs = YELP_TIMEOUT_MS) {
   const loc = place.location;
   const lat = typeof loc?.lat === 'function' ? loc.lat() : loc?.lat;
   const lng = typeof loc?.lng === 'function' ? loc.lng() : loc?.lng;
@@ -1482,7 +1486,7 @@ function fetchScore(workerUrl, place, extra = {}, onProgress = null) {
   if (!yelpCache.has(key)) {
     const q = new URLSearchParams({ name: place.displayName, address: place.formattedAddress, lat: lat.toFixed(5), lng: lng.toFixed(5), ...extra });
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), YELP_TIMEOUT_MS);
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
     const prog = { last: null, subs: new Set() };
     yelpProgress.set(key, prog);
     const note = p => { prog.last = p; prog.subs.forEach(f => f(p)); };
@@ -1609,8 +1613,11 @@ function ratingRow(kind, label) {
     row.setAttribute('aria-label', `${label}: no reviews yet`);
     if (href) { row.href = href; row.target = '_blank'; row.rel = 'noopener noreferrer'; }
   };
-  // Worker moved on to fallback search `step` of `total`.
-  row.progress = (step, total) => { if (status.isConnected) status.textContent = `Checking sources... (${step}/${total})`; };
+  // Worker moved on to fallback search `step` of `total`, or (phase 'verifying') is checking a candidate / reading its rating.
+  row.progress = (step, total, phase) => {
+    if (!status.isConnected) return;
+    status.textContent = phase === 'verifying' ? 'Verifying...' : `Checking sources... (${step}/${total})`;
+  };
   row.unavailable = () => { bubble.remove(); status.textContent = 'n/a'; row.classList.add('pp-rrow--na'); row.setAttribute('aria-label', `${label}: not available`); };
   return row;
 }
@@ -2196,7 +2203,7 @@ function buildPlaceCard(place, { maxPhotos = 3, onClose, yelpUrl = '', tripadvis
     const row = ratingRow(kind, label);
     list.append(row);
     gat.expect(kind);
-    fetchScore(workerUrl, place, extra, p => row.progress(p.step, p.total)).then(d => {
+    fetchScore(workerUrl, place, extra, p => row.progress(p.step, p.total, p.phase), kind === 'tripadvisor' ? TA_TIMEOUT_MS : YELP_TIMEOUT_MS).then(d => {
       gat.settle(kind, d ? { rating: d.rating, count: d.reviewCount } : null);
       if (!d) { row.unavailable(); return; }
       let target = '';
